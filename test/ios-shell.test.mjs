@@ -323,13 +323,114 @@ test('MidiInputController distinguishes auto-probe from interactive reconnect on
     assert.equal(received[0].kind, 'on');
     assert.equal(received[0].pitch, 60);
     assert.equal(received[0].source, 'midi');
+    input.onmidimessage({ data: Uint8Array.from([0x80, 60, 0]) });
+    assert.equal(received.length, 2);
+    assert.equal(received[1].kind, 'off');
 
+    await new Promise((resolve) => setTimeout(resolve, 55));
     for (let channel = 0; channel < 16; channel++) {
-      input.onmidimessage({ data: Uint8Array.from([0x90 | channel, 61, 72]) });
-      input.onmidimessage({ data: Uint8Array.from([0x90 | channel, 61, 0]) });
+      const pitch = 60 + channel;
+      input.onmidimessage({ data: Uint8Array.from([0x90 | channel, pitch, 72]) });
+      input.onmidimessage({ data: Uint8Array.from([0x90 | channel, pitch, 0]) });
       assert.deepEqual(received.slice(-2).map(note => note.kind), ['on', 'off']);
-      assert.equal(received.length, 3 + channel * 2);
+      assert.equal(received[received.length - 2].pitch, pitch);
+      assert.equal(received.length, 4 + channel * 2);
     }
+    controller.dispose();
+  } finally {
+    globalThis.__maestroNativeMidi = prevNativeMidi;
+    if (prevNavigatorDesc) {
+      Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+test('MidiInputController deduplicates multi-channel/multi-port presses and <45ms bounce while preserving >=50ms repeats', async () => {
+  const { MidiInputController } = await loadTsModule('/src/input/midi-adapter.ts');
+  const prevNativeMidi = globalThis.__maestroNativeMidi;
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const port1 = {
+    id: 'kb-1',
+    name: 'Digital Piano Port 1',
+    manufacturer: 'Roland',
+    state: 'connected',
+    onmidimessage: null,
+  };
+  const port2 = {
+    id: 'kb-2',
+    name: 'Digital Piano Port 2',
+    manufacturer: 'Roland',
+    state: 'connected',
+    onmidimessage: null,
+  };
+  const inputs = new Map([
+    ['kb-1', port1],
+    ['kb-2', port2],
+  ]);
+
+  try {
+    globalThis.__maestroNativeMidi = false;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        requestMIDIAccess: async () => ({
+          inputs,
+          outputs: new Map(),
+          sysexEnabled: false,
+          onstatechange: null,
+        }),
+      },
+    });
+
+    const controller = new MidiInputController();
+    const events = [];
+    controller.subscribe((ev) => events.push(ev));
+    await controller.connect({ interactive: false });
+
+    // Dual-channel simultaneous NoteOn while key held emits only once.
+    port1.onmidimessage({ data: Uint8Array.from([0x90, 72, 90]) });
+    port1.onmidimessage({ data: Uint8Array.from([0x91, 72, 95]) });
+    port1.onmidimessage({ data: Uint8Array.from([0x80, 72, 0]) });
+    port1.onmidimessage({ data: Uint8Array.from([0x81, 72, 0]) });
+    assert.deepEqual(events.map((e) => [e.kind, e.pitch]), [
+      ['on', 72],
+      ['off', 72],
+    ]);
+
+    // Multi-port simultaneous NoteOn emits only once.
+    events.length = 0;
+    port1.onmidimessage({ data: Uint8Array.from([0x90, 74, 88]) });
+    port2.onmidimessage({ data: Uint8Array.from([0x90, 74, 88]) });
+    port1.onmidimessage({ data: Uint8Array.from([0x80, 74, 0]) });
+    port2.onmidimessage({ data: Uint8Array.from([0x80, 74, 0]) });
+    assert.deepEqual(events.map((e) => [e.kind, e.pitch]), [
+      ['on', 74],
+      ['off', 74],
+    ]);
+
+    // Rapid switch bounce (on -> off -> on under 45ms) drops duplicate NoteOn.
+    events.length = 0;
+    port1.onmidimessage({ data: Uint8Array.from([0x90, 76, 80]) });
+    port1.onmidimessage({ data: Uint8Array.from([0x80, 76, 0]) });
+    port1.onmidimessage({ data: Uint8Array.from([0x90, 76, 82]) });
+    port1.onmidimessage({ data: Uint8Array.from([0x80, 76, 0]) });
+    assert.deepEqual(events.map((e) => [e.kind, e.pitch]), [
+      ['on', 76],
+      ['off', 76],
+    ]);
+
+    // Genuine 4x repeated strikes >= 50ms apart are all preserved.
+    events.length = 0;
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 55));
+      port1.onmidimessage({ data: Uint8Array.from([0x90, 79, 96]) });
+      port1.onmidimessage({ data: Uint8Array.from([0x80, 79, 0]) });
+    }
+    assert.equal(events.filter((e) => e.kind === 'on' && e.pitch === 79).length, 4);
+    assert.equal(events.filter((e) => e.kind === 'off' && e.pitch === 79).length, 4);
+
     controller.dispose();
   } finally {
     globalThis.__maestroNativeMidi = prevNativeMidi;
@@ -389,8 +490,14 @@ test('MicInputController uses __maestroNativeMic for level, pitch, note onset, a
       emitFrame({ rms: 0.04, freq: 440, clarity: 0.96 });
     }
     assert.deepEqual(notes.map(n => n.kind), ['on']);
-    await new Promise(resolve => setTimeout(resolve, 220));
-    assert.deepEqual(notes.map(n => n.kind), ['on', 'off']);
+
+    // Native spectral candidates forward polyphonic onset during sustained MPM tracking.
+    emitFrame({ rms: 0.05, freq: 440, clarity: 0.96, topMidi: 69, candidates: [67] });
+    assert.equal(notes.some((n) => n.kind === 'on' && n.pitch === 67), true);
+
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(notes.some((n) => n.kind === 'off' && n.pitch === 69), true);
+    assert.equal(notes.some((n) => n.kind === 'off' && n.pitch === 67), true);
     controller.stop();
     assert.equal(controller.isActive(), false);
     assert.equal(stopCalled, 1);

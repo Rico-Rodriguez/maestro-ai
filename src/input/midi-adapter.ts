@@ -3,6 +3,8 @@ import type { MidiAccessState, MidiDeviceInfo, NoteInput } from './types';
 type NoteListener = (event: NoteInput) => void;
 type StateListener = (state: MidiAccessState, devices: MidiDeviceInfo[]) => void;
 
+const MIDI_NOTE_REFRACTORY_MS = 45;
+
 function midiRequest() {
   return globalThis.__maestroRequestMIDIAccess ?? globalThis.navigator?.requestMIDIAccess?.bind(navigator);
 }
@@ -16,6 +18,8 @@ export class MidiInputController {
   private inFlight: Promise<MidiAccessState> | null = null;
   // Incremented on dispose() so in-flight requestMIDIAccess resolutions from a prior StrictMode mount become no-ops.
   private epoch = 0;
+  private heldPitches = new Set<number>();
+  private lastNoteOnMs = new Map<number, number>();
 
   subscribe(listener: NoteListener): () => void {
     this.noteListeners.add(listener);
@@ -143,6 +147,8 @@ export class MidiInputController {
       this.access = null;
     }
     this.devices = [];
+    this.heldPitches.clear();
+    this.lastNoteOnMs.clear();
     this.noteListeners.clear();
     this.stateListeners.clear();
   }
@@ -150,6 +156,10 @@ export class MidiInputController {
   private syncInputs(): void {
     if (!this.access) return;
     const inputs = Array.from(this.access.inputs.values());
+    if (inputs.length === 0) {
+      this.heldPitches.clear();
+      this.lastNoteOnMs.clear();
+    }
     const nextDevices: MidiDeviceInfo[] = inputs.map((input) => ({
       id: input.id,
       name: input.name || 'MIDI keyboard',
@@ -175,8 +185,15 @@ export class MidiInputController {
     const timeMs = performance.now();
 
     if (cmd === 0x90 && data2 > 0) {
+      if (this.heldPitches.has(data1)) return;
+      const prevOn = this.lastNoteOnMs.get(data1) ?? -Infinity;
+      if (timeMs - prevOn < MIDI_NOTE_REFRACTORY_MS) return;
+      this.heldPitches.add(data1);
+      this.lastNoteOnMs.set(data1, timeMs);
       this.emitNote({ kind: 'on', pitch: data1, velocity: data2, source: 'midi', timeMs });
     } else if (cmd === 0x80 || (cmd === 0x90 && data2 === 0)) {
+      if (!this.heldPitches.has(data1)) return;
+      this.heldPitches.delete(data1);
       this.emitNote({ kind: 'off', pitch: data1, source: 'midi', timeMs });
     } else if (cmd === 0xb0 && data1 === 64) {
       this.emitNote({ kind: 'sustain', down: data2 >= 64, source: 'midi', timeMs });

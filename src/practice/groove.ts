@@ -1,0 +1,75 @@
+import type { PracticeMode } from './engine';
+
+export type HitJudgement = 'Perfect' | 'Great' | 'Good';
+export type SongRank = 'S' | 'A' | 'B' | 'C';
+
+export type GrooveProgress = {
+  multiplier: number;
+  progress01: number;
+  nextTierAt: number | null;
+};
+
+const MILESTONES = new Set([5, 10, 15, 20, 30, 50, 75, 100]);
+
+export function multiplierForStreak(streak: number): number {
+  if (streak >= 20) return 4;
+  if (streak >= 10) return 3;
+  if (streak >= 5) return 2;
+  return 1;
+}
+
+export function grooveProgressForStreak(streak: number): GrooveProgress {
+  const safe = Math.max(0, Math.floor(streak));
+  if (safe >= 20) {
+    return { multiplier: 4, progress01: 1, nextTierAt: null };
+  }
+  if (safe >= 10) {
+    return { multiplier: 3, progress01: (safe - 10) / 10, nextTierAt: 20 };
+  }
+  if (safe >= 5) {
+    return { multiplier: 2, progress01: (safe - 5) / 5, nextTierAt: 10 };
+  }
+  return { multiplier: 1, progress01: safe / 5, nextTierAt: 5 };
+}
+
+export function milestoneForStreak(streak: number): string | null {
+  if (!Number.isInteger(streak) || !MILESTONES.has(streak)) return null;
+  return `${streak} in a row`;
+}
+
+export function judgeHit({
+  mode,
+  deltaMs,
+  streak,
+  hadPriorMiss = false,
+}: {
+  mode: PracticeMode;
+  deltaMs: number | null;
+  streak: number;
+  hadPriorMiss?: boolean;
+}): HitJudgement {
+  if (mode === 'tempo') {
+    if (deltaMs === null || !Number.isFinite(deltaMs)) return 'Good';
+    const absDelta = Math.abs(deltaMs);
+    if (absDelta <= 55) return 'Perfect';
+    if (absDelta <= 125) return 'Great';
+    return 'Good';
+  }
+  if (mode === 'wait') {
+    if (hadPriorMiss) return 'Good';
+    return streak >= 3 ? 'Perfect' : 'Great';
+  }
+  return 'Good';
+}
+
+export function pointsForHit(judgement: HitJudgement, multiplier: number): number {
+  const base = judgement === 'Perfect' ? 100 : judgement === 'Great' ? 75 : 50;
+  return base * Math.max(1, multiplier);
+}
+
+export function computeSongRank(accuracyPct: number): SongRank {
+  if (accuracyPct >= 96) return 'S';
+  if (accuracyPct >= 88) return 'A';
+  if (accuracyPct >= 75) return 'B';
+  return 'C';
+}

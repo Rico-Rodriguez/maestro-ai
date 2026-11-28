@@ -1,16 +1,17 @@
 import { frequencyToNote } from '../music/pitch';
-import type { MicPitchReading, NoteInput } from './types';
 import {
-  computeRms,
-  createPitchOnsetTracker,
-  detectPitchYin,
-  type PitchOnsetTracker,
-} from './yin';
+  computeEnvelopeRms,
+  createMpmPitchDetector,
+  createSpectralPianoDetector,
+} from './piano-pitch';
+import type { MicPitchReading, NoteInput } from './types';
+import { createPitchOnsetTracker, type PitchOnsetTracker } from './yin';
 
 const FRAME_INTERVAL_MS = 20;
 const RELEASE_GRACE_MS = 220;
 const MAX_CENTS_FOR_NOTE = 48;
 const MIN_CLARITY_FOR_NOTE = 0.62;
+const CONSENSUS_MIN_CLARITY = 0.72;
 
 function toPitchReading(freq: number, clarity: number): MicPitchReading | null {
   const note = frequencyToNote(freq);
@@ -37,6 +38,9 @@ function processMicFrame(
   tracker: PitchOnsetTracker,
   pendingOffTimers: Map<number, ReturnType<typeof setTimeout>>,
   isEpochCurrent: () => boolean,
+  spectralTopMidi?: number | null,
+  spectralCandidates?: readonly number[],
+  spectralHoldUntil?: Map<number, number>,
 ): void {
   opts.onLevel?.(clamp01(rms * 6));
 
@@ -48,27 +52,69 @@ function processMicFrame(
     !gated && reading && reading.clarity >= MIN_CLARITY_FOR_NOTE && Math.abs(reading.centsOff) < MAX_CENTS_FOR_NOTE
       ? { midi: reading.midi, rms }
       : null;
-  const { activeMidi, triggerMidi } = tracker.process(trackerInput, nowMs);
-  if (activeMidi === null || trackerInput?.midi !== activeMidi) return;
 
-  // A confident frame renews the sounding note. Silence or a stalled capture
-  // releases it after a short grace period for noisy frames.
-  for (const [pitch, timer] of pendingOffTimers) {
-    clearTimeout(timer);
-    if (pitch !== activeMidi || triggerMidi !== null) {
+  const hasConsensus = Boolean(
+    !gated &&
+      reading &&
+      reading.clarity >= CONSENSUS_MIN_CLARITY &&
+      Math.abs(reading.centsOff) < MAX_CENTS_FOR_NOTE &&
+      (spectralTopMidi === reading.midi || spectralCandidates?.includes(reading.midi)),
+  );
+  let trackerResult = tracker.process(trackerInput, nowMs);
+  if (hasConsensus && trackerInput && trackerResult.activeMidi !== trackerInput.midi) {
+    trackerResult = tracker.process(trackerInput, nowMs);
+  }
+  const { activeMidi, triggerMidi } = trackerResult;
+
+  const scheduleOff = (pitch: number) => {
+    const prevTimer = pendingOffTimers.get(pitch);
+    if (prevTimer !== undefined) clearTimeout(prevTimer);
+    const offTimer = setTimeout(() => {
       pendingOffTimers.delete(pitch);
-      opts.onNote({ kind: 'off', pitch, source: 'mic', timeMs: nowMs });
+      spectralHoldUntil?.delete(pitch);
+      if (isEpochCurrent()) {
+        opts.onNote({ kind: 'off', pitch, source: 'mic', timeMs: performance.now() });
+      }
+    }, RELEASE_GRACE_MS);
+    pendingOffTimers.set(pitch, offTimer);
+  };
+
+  const velocity = Math.max(55, Math.min(110, Math.round(64 + rms * 250)));
+
+  if (activeMidi !== null && trackerInput?.midi === activeMidi) {
+    // A confident frame renews the sounding note. Silence or a stalled capture
+    // releases it after a short grace period for noisy frames.
+    for (const [pitch, timer] of pendingOffTimers) {
+      const holdActive = (spectralHoldUntil?.get(pitch) ?? -Infinity) > nowMs;
+      if (pitch === activeMidi ? triggerMidi !== null : !holdActive) {
+        clearTimeout(timer);
+        pendingOffTimers.delete(pitch);
+        spectralHoldUntil?.delete(pitch);
+        opts.onNote({ kind: 'off', pitch, source: 'mic', timeMs: nowMs });
+      }
+    }
+    if (!pendingOffTimers.has(activeMidi)) {
+      opts.onNote({ kind: 'on', pitch: activeMidi, velocity, source: 'mic', timeMs: nowMs });
+    }
+    scheduleOff(activeMidi);
+  }
+
+  if (!gated && spectralCandidates && spectralCandidates.length > 0) {
+    for (const pitch of spectralCandidates) {
+      if (!Number.isInteger(pitch) || pitch < 21 || pitch > 108) continue;
+      const canEmit = !pendingOffTimers.has(pitch) || (activeMidi !== null && pitch !== activeMidi);
+      if (!canEmit) continue;
+      const existing = pendingOffTimers.get(pitch);
+      if (existing !== undefined) {
+        clearTimeout(existing);
+        pendingOffTimers.delete(pitch);
+        opts.onNote({ kind: 'off', pitch, source: 'mic', timeMs: nowMs });
+      }
+      spectralHoldUntil?.set(pitch, nowMs + RELEASE_GRACE_MS);
+      opts.onNote({ kind: 'on', pitch, velocity, source: 'mic', timeMs: nowMs });
+      scheduleOff(pitch);
     }
   }
-  if (!pendingOffTimers.has(activeMidi)) {
-    const velocity = Math.max(55, Math.min(110, Math.round(64 + rms * 250)));
-    opts.onNote({ kind: 'on', pitch: activeMidi, velocity, source: 'mic', timeMs: nowMs });
-  }
-  const offTimer = setTimeout(() => {
-    pendingOffTimers.delete(activeMidi);
-    if (isEpochCurrent()) opts.onNote({ kind: 'off', pitch: activeMidi, source: 'mic', timeMs: performance.now() });
-  }, RELEASE_GRACE_MS);
-  pendingOffTimers.set(activeMidi, offTimer);
 }
 
 export type MicControllerOptions = {
@@ -89,6 +135,7 @@ export class MicInputController {
   private rafId: number | null = null;
   private nativeStop: (() => Promise<void>) | null = null;
   private pendingOffTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private spectralReset: (() => void) | null = null;
   private currentOptions: MicControllerOptions | null = null;
   private epoch = 0;
 
@@ -101,6 +148,7 @@ export class MicInputController {
     const callEpoch = this.epoch;
     const isCurrent = () => callEpoch === this.epoch;
     const tracker = createPitchOnsetTracker();
+    const spectralHoldUntil = new Map<number, number>();
 
     if (globalThis.__maestroNativeMic) {
       this.currentOptions = opts;
@@ -117,6 +165,9 @@ export class MicInputController {
             tracker,
             this.pendingOffTimers,
             isCurrent,
+            frame.topMidi,
+            frame.candidates,
+            spectralHoldUntil,
           );
         });
       } catch (err) {
@@ -203,6 +254,9 @@ export class MicInputController {
     this.currentOptions = opts;
 
     const buffer = new Float32Array(analyser.fftSize);
+    const mpmDetector = createMpmPitchDetector(analyser.fftSize);
+    const spectralDetector = createSpectralPianoDetector(analyser.fftSize);
+    this.spectralReset = () => spectralDetector.reset();
     let lastSampleMs = -Infinity;
 
     const tick = () => {
@@ -214,17 +268,22 @@ export class MicInputController {
       lastSampleMs = now;
 
       this.analyser.getFloatTimeDomainData(buffer);
-      const rms = computeRms(buffer.subarray(-1024));
-      const yin = detectPitchYin(buffer, this.audioContext.sampleRate);
+      const sampleRate = this.audioContext.sampleRate;
+      const rms = computeEnvelopeRms(buffer, 1024);
+      const mpm = mpmDetector.detect(buffer, sampleRate);
+      const spectral = spectralDetector.process(buffer, sampleRate, now);
       processMicFrame(
         rms,
-        yin?.freq ?? 0,
-        yin?.clarity ?? 0,
+        mpm?.freq ?? 0,
+        mpm?.clarity ?? 0,
         now,
         opts,
         tracker,
         this.pendingOffTimers,
         isCurrent,
+        spectral.topMidi,
+        spectral.onsetMidis,
+        spectralHoldUntil,
       );
     };
 
@@ -250,6 +309,8 @@ export class MicInputController {
       opts?.onNote({ kind: 'off', pitch, source: 'mic', timeMs: performance.now() });
     });
     this.pendingOffTimers.clear();
+    this.spectralReset?.();
+    this.spectralReset = null;
 
     if (this.sourceNode) {
       this.sourceNode.disconnect();

@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Capacitor
 import CoreAudioKit
@@ -53,13 +54,15 @@ enum MaestroAudioSession {
 
 final class NativeMicEngine {
     private let analysisQueue = DispatchQueue(label: "com.rico.maestroai.pitch", qos: .userInteractive)
+    private let analyzer = NativePianoAnalyzer()
     private var engine: AVAudioEngine?
+    private var silentMixer: AVAudioMixerNode?
     private var rollingBuffer: [Float] = []
     private var lastEmitTime: CFTimeInterval = 0
     private var configObserver: NSObjectProtocol?
     private var active = false
     var isActive: Bool { active }
-    var onFrame: ((Double, Double, Double) -> Void)?
+    var onFrame: ((Double, Double, Double, Int?, [Int]) -> Void)?
 
     func start(completion: @escaping (Error?) -> Void) {
         let onPermission: (Bool) -> Void = { [weak self] granted in
@@ -104,6 +107,9 @@ final class NativeMicEngine {
         active = false
         removeConfigObserver()
         stopEngineOnly()
+        analysisQueue.async { [weak self] in
+            self?.analyzer.reset()
+        }
         try? MaestroAudioSession.apply(recording: false, force: true)
     }
 
@@ -122,7 +128,15 @@ final class NativeMicEngine {
         analysisQueue.async { [weak self] in
             self?.rollingBuffer.removeAll(keepingCapacity: true)
             self?.lastEmitTime = 0
+            self?.analyzer.reset()
         }
+
+        let silentMixer = AVAudioMixerNode()
+        silentMixer.outputVolume = 0
+        engine.attach(silentMixer)
+        engine.connect(inputNode, to: silentMixer, format: format)
+        engine.connect(silentMixer, to: engine.mainMixerNode, format: format)
+        self.silentMixer = silentMixer
 
         let sampleRate = Double(format.sampleRate)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
@@ -181,10 +195,10 @@ final class NativeMicEngine {
         let now = CACurrentMediaTime()
         guard now - lastEmitTime >= 0.020 else { return }
         lastEmitTime = now
-        let (rms, freq, clarity) = analyzePitchYinSwift(samples: rollingBuffer, sampleRate: sampleRate)
+        let result = analyzer.analyze(samples: rollingBuffer, sampleRate: sampleRate, nowMs: now * 1000.0)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.active else { return }
-            self.onFrame?(rms, freq, clarity)
+            self.onFrame?(result.rms, result.freq, result.clarity, result.topMidi, result.candidates)
         }
     }
 
@@ -193,6 +207,7 @@ final class NativeMicEngine {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         engine.reset()
+        self.silentMixer = nil
         self.engine = nil
     }
 
@@ -204,103 +219,451 @@ final class NativeMicEngine {
     }
 }
 
-private func analyzePitchYinSwift(samples: [Float], sampleRate: Double) -> (Double, Double, Double) {
-    let minFreq = 27.0
-    let maxFreq = 4250.0
-    let rmsGate = 0.0015
-    let threshold = 0.20
-    let fallback = 0.36
-
-    let count = samples.count
-    guard count > 0, sampleRate > 0 else { return (0, 0, 0) }
-
-    var sumSq = 0.0
-    let envelopeLength = min(1024, count)
-    for i in (count - envelopeLength)..<count {
-        let s = Double(samples[i])
-        sumSq += s * s
-    }
-    let rms = (sumSq / Double(envelopeLength)).squareRoot()
-    guard rms.isFinite, rms >= rmsGate else {
-        return (rms.isFinite ? rms : 0, 0, 0)
+private final class NativePianoAnalyzer {
+    struct FrameResult {
+        let rms: Double
+        let freq: Double
+        let clarity: Double
+        let topMidi: Int?
+        let candidates: [Int]
     }
 
-    let minLag = max(2, Int(floor(sampleRate / maxFreq)))
-    let maxLag = min(count / 2, Int(ceil(sampleRate / minFreq)))
-    guard maxLag > minLag + 2 else { return (rms, 0, 0) }
+    private let spectralN = 4096
+    private let spectralHalfN = 2048
+    private let spectralLog2N: vDSP_Length = 12
+    private let autocorrN = 8192
+    private let autocorrHalfN = 4096
+    private let autocorrLog2N: vDSP_Length = 13
 
-    let windowSize = min(count / 2, count - maxLag)
-    guard windowSize > 0 else { return (rms, 0, 0) }
+    private let minEnvelopeRms = 0.0012
+    private let minPianoFreq = 27.0
+    private let maxPianoFreq = 4250.0
+    private let minMpmClarity = 0.65
+    private let mpmKeyThreshold = 0.85
 
-    let base = count - windowSize
-    var diff = [Double](repeating: 0, count: maxLag + 1)
-    for tau in 1...maxLag {
-        var sum = 0.0
-        var j = 0
-        while j < windowSize {
-            let delta = Double(samples[base + j]) - Double(samples[base + j - tau])
-            sum += delta * delta
-            j += 2
+    private let minSpectralMidi = 36
+    private let maxSpectralMidi = 96
+    private let midiCount = 61
+    private let harmonicWeights: [Double] = [1.0, 0.85, 0.60, 0.35]
+    private let absMinScore = 0.0018
+    private let minFlux = 0.0012
+    private let noiseFloorMult = 3.8
+    private let fluxBaselineRatio = 0.65
+    private let onsetCooldownMs = 150.0
+    private let baselineDecayAlpha = 0.35
+    private let baselineRiseAlpha = 0.22
+    private let maxOnsetsPerFrame = 2
+
+    private let fftSetupSpectral: FFTSetup?
+    private let fftSetupAutocorr: FFTSetup?
+
+    private let midiFreqs: [Double]
+    private var hannWindow: [Float]
+    private var spectralWindowed: [Float]
+    private var spectralReal: [Float]
+    private var spectralImag: [Float]
+    private var mag: [Float]
+    private var bandScratch: [Float]
+
+    private var autocorrInput: [Float]
+    private var autocorrReal: [Float]
+    private var autocorrImag: [Float]
+    private var autocorrOutput: [Float]
+    private var nsdf: [Double]
+
+    private var scores: [Double]
+    private var f1Energy: [Double]
+    private var flux: [Double]
+    private var baseline: [Double]
+    private var lastOnsetMs: [Double]
+    private var isRawCandidate: [Bool]
+
+    init() {
+        fftSetupSpectral = vDSP_create_fftsetup(spectralLog2N, FFTRadix(kFFTRadix2))
+        fftSetupAutocorr = vDSP_create_fftsetup(autocorrLog2N, FFTRadix(kFFTRadix2))
+
+        midiFreqs = (0..<midiCount).map { idx in
+            440.0 * pow(2.0, Double(minSpectralMidi + idx - 69) / 12.0)
         }
-        diff[tau] = sum
+        let denom = Double(spectralN - 1)
+        hannWindow = (0..<spectralN).map { i in
+            Float(0.5 * (1.0 - cos((2.0 * Double.pi * Double(i)) / denom)))
+        }
+        spectralWindowed = [Float](repeating: 0, count: spectralN)
+        spectralReal = [Float](repeating: 0, count: spectralHalfN)
+        spectralImag = [Float](repeating: 0, count: spectralHalfN)
+        mag = [Float](repeating: 0, count: spectralHalfN + 1)
+        bandScratch = [Float](repeating: 0, count: spectralHalfN + 1)
+
+        autocorrInput = [Float](repeating: 0, count: autocorrN)
+        autocorrReal = [Float](repeating: 0, count: autocorrHalfN)
+        autocorrImag = [Float](repeating: 0, count: autocorrHalfN)
+        autocorrOutput = [Float](repeating: 0, count: autocorrN)
+        nsdf = [Double](repeating: 0, count: spectralN)
+
+        scores = [Double](repeating: 0, count: midiCount)
+        f1Energy = [Double](repeating: 0, count: midiCount)
+        flux = [Double](repeating: 0, count: midiCount)
+        baseline = [Double](repeating: 0, count: midiCount)
+        lastOnsetMs = [Double](repeating: -Double.infinity, count: midiCount)
+        isRawCandidate = [Bool](repeating: false, count: midiCount)
     }
 
-    var cmndf = [Double](repeating: 1, count: maxLag + 1)
-    var runningSum = 0.0
-    for tau in 1...maxLag {
-        runningSum += diff[tau]
-        cmndf[tau] = runningSum > 0 ? (diff[tau] * Double(tau)) / runningSum : 1
+    deinit {
+        if let setup = fftSetupSpectral {
+            vDSP_destroy_fftsetup(setup)
+        }
+        if let setup = fftSetupAutocorr {
+            vDSP_destroy_fftsetup(setup)
+        }
     }
 
-    var bestTau = -1
-    var tau = minLag
-    while tau <= maxLag {
-        if cmndf[tau] < threshold {
-            while tau + 1 <= maxLag && cmndf[tau + 1] < cmndf[tau] {
-                tau += 1
+    func reset() {
+        for i in 0..<midiCount {
+            baseline[i] = 0
+            lastOnsetMs[i] = -Double.infinity
+        }
+    }
+
+    func analyze(samples: [Float], sampleRate: Double, nowMs: Double) -> FrameResult {
+        let count = samples.count
+        guard count > 0, sampleRate > 0 else {
+            reset()
+            return FrameResult(rms: 0, freq: 0, clarity: 0, topMidi: nil, candidates: [])
+        }
+
+        let envLen = min(1024, count)
+        var rmsFloat: Float = 0
+        samples.withUnsafeBufferPointer { buf in
+            if let base = buf.baseAddress {
+                vDSP_rmsqv(base.advanced(by: count - envLen), 1, &rmsFloat, vDSP_Length(envLen))
             }
-            bestTau = tau
-            break
         }
-        tau += 1
+        let rms = Double(rmsFloat)
+        guard rms.isFinite, rms >= minEnvelopeRms else {
+            reset()
+            return FrameResult(rms: rms.isFinite ? rms : 0, freq: 0, clarity: 0, topMidi: nil, candidates: [])
+        }
+
+        let (freq, clarity) = detectMpm(samples: samples, sampleRate: sampleRate)
+        let (topMidi, candidates) = detectSpectral(samples: samples, sampleRate: sampleRate, nowMs: nowMs)
+        return FrameResult(rms: rms, freq: freq, clarity: clarity, topMidi: topMidi, candidates: candidates)
     }
 
-    if bestTau == -1 {
-        var minTau = minLag
-        var minVal = cmndf[minLag]
-        if minLag + 1 <= maxLag {
-            for t in (minLag + 1)...maxLag {
-                if cmndf[t] < minVal {
-                    minVal = cmndf[t]
-                    minTau = t
+    private func detectMpm(samples: [Float], sampleRate: Double) -> (Double, Double) {
+        guard let setupAutocorr = fftSetupAutocorr else { return (0, 0) }
+        let count = samples.count
+        let copyCount = min(spectralN, count)
+        guard copyCount > 8 else { return (0, 0) }
+
+        for i in 0..<autocorrN {
+            autocorrInput[i] = 0
+        }
+        let srcStart = count - copyCount
+        for i in 0..<copyCount {
+            autocorrInput[i] = samples[srcStart + i]
+        }
+
+        var sumSqFloat: Float = 0
+        autocorrInput.withUnsafeBufferPointer { buf in
+            if let base = buf.baseAddress {
+                vDSP_svesq(base, 1, &sumSqFloat, vDSP_Length(copyCount))
+            }
+        }
+        let sumSqTime = Double(sumSqFloat)
+        guard sumSqTime > 0 else { return (0, 0) }
+
+        autocorrReal.withUnsafeMutableBufferPointer { realBuf in
+            autocorrImag.withUnsafeMutableBufferPointer { imagBuf in
+                guard let realPtr = realBuf.baseAddress, let imagPtr = imagBuf.baseAddress else { return }
+                var split = DSPSplitComplex(realp: realPtr, imagp: imagPtr)
+                autocorrInput.withUnsafeBytes { rawIn in
+                    if let base = rawIn.bindMemory(to: DSPComplex.self).baseAddress {
+                        vDSP_ctoz(base, 2, &split, 1, vDSP_Length(autocorrHalfN))
+                    }
+                }
+                vDSP_fft_zrip(setupAutocorr, &split, 1, autocorrLog2N, FFTDirection(kFFTDirection_Forward))
+                let dc = realPtr[0]
+                let nyq = imagPtr[0]
+                realPtr[0] = dc * dc
+                imagPtr[0] = nyq * nyq
+                for k in 1..<autocorrHalfN {
+                    let re = realPtr[k]
+                    let im = imagPtr[k]
+                    realPtr[k] = re * re + im * im
+                    imagPtr[k] = 0
+                }
+                vDSP_fft_zrip(setupAutocorr, &split, 1, autocorrLog2N, FFTDirection(kFFTDirection_Inverse))
+                autocorrOutput.withUnsafeMutableBytes { rawOut in
+                    if let base = rawOut.bindMemory(to: DSPComplex.self).baseAddress {
+                        vDSP_ztoc(&split, 1, base, 2, vDSP_Length(autocorrHalfN))
+                    }
                 }
             }
         }
-        if minVal >= fallback {
-            return (rms, 0, 0)
-        }
-        bestTau = minTau
-    }
 
-    let bestVal = cmndf[bestTau]
-    var refinedTau = Double(bestTau)
-    if bestTau > 0 && bestTau < maxLag {
-        let s0 = cmndf[bestTau - 1]
-        let s1 = cmndf[bestTau]
-        let s2 = cmndf[bestTau + 1]
-        let denom = 2 * (s0 - 2 * s1 + s2)
-        if abs(denom) > 1e-12 {
-            let shift = (s0 - s2) / denom
-            if shift >= -1 && shift <= 1 {
-                refinedTau = Double(bestTau) + shift
+        let r0Fft = Double(autocorrOutput[0])
+        guard r0Fft > 0 else { return (0, 0) }
+        let acScale = sumSqTime / r0Fft
+
+        var m = 2.0 * sumSqTime
+        for tau in 0..<copyCount {
+            if m <= 0 {
+                nsdf[tau] = 0
+            } else {
+                let rTau = Double(autocorrOutput[tau]) * acScale
+                nsdf[tau] = (2.0 * rTau) / m
+                let left = Double(autocorrInput[tau])
+                let right = Double(autocorrInput[copyCount - 1 - tau])
+                m -= left * left + right * right
             }
         }
+
+        var keyMaxima: [Int] = []
+        var lookingForMax = false
+        var curMax = -Double.infinity
+        var curIdx = -1
+        for i in 1..<(copyCount - 1) {
+            if nsdf[i - 1] <= 0 && nsdf[i] > 0 {
+                lookingForMax = true
+                curIdx = i
+                curMax = nsdf[i]
+            } else if nsdf[i - 1] > 0 && nsdf[i] <= 0 {
+                lookingForMax = false
+                if curIdx != -1 {
+                    keyMaxima.append(curIdx)
+                }
+            } else if lookingForMax && nsdf[i] > curMax {
+                curMax = nsdf[i]
+                curIdx = i
+            }
+        }
+
+        guard !keyMaxima.isEmpty else { return (0, 0) }
+        var nMax = -Double.infinity
+        for idx in keyMaxima {
+            if nsdf[idx] > nMax { nMax = nsdf[idx] }
+        }
+        guard nMax > 0 else { return (0, 0) }
+
+        let threshold = mpmKeyThreshold * nMax
+        var bestTau = -1
+        for idx in keyMaxima where nsdf[idx] >= threshold {
+            bestTau = idx
+            break
+        }
+        guard bestTau >= 1, bestTau < copyCount - 1 else { return (0, 0) }
+
+        let x0 = Double(bestTau - 1)
+        let x1 = Double(bestTau)
+        let x2 = Double(bestTau + 1)
+        let y0 = nsdf[bestTau - 1]
+        let y1 = nsdf[bestTau]
+        let y2 = nsdf[bestTau + 1]
+
+        let a = y0 / 2.0 - y1 + y2 / 2.0
+        let b = -(y0 / 2.0) * (x1 + x2) + y1 * (x0 + x2) - (y2 / 2.0) * (x0 + x1)
+        let c = (y0 * x1 * x2) / 2.0 - y1 * x0 * x2 + (y2 * x0 * x1) / 2.0
+
+        var refinedTau = x1
+        var clarity = y1
+        if abs(a) > 1e-12 {
+            let xMax = -b / (2.0 * a)
+            if xMax >= x0 && xMax <= x2 {
+                refinedTau = xMax
+                clarity = a * xMax * xMax + b * xMax + c
+            }
+        }
+        clarity = min(1.0, max(0.0, clarity))
+        guard refinedTau > 0 else { return (0, 0) }
+        let freq = sampleRate / refinedTau
+        guard freq.isFinite, clarity.isFinite, freq >= minPianoFreq, freq <= maxPianoFreq, clarity >= minMpmClarity else {
+            return (0, 0)
+        }
+        return (freq, clarity)
     }
 
-    guard refinedTau > 0 else { return (rms, 0, 0) }
-    let freq = sampleRate / refinedTau
-    let clarity = max(0, min(1, 1 - bestVal))
-    return (rms, freq, clarity)
+    private func detectSpectral(samples: [Float], sampleRate: Double, nowMs: Double) -> (Int?, [Int]) {
+        guard let setupSpectral = fftSetupSpectral else { return (nil, []) }
+        let count = samples.count
+        for i in 0..<spectralN {
+            spectralWindowed[i] = 0
+        }
+        let copyCount = min(spectralN, count)
+        let srcOff = count - copyCount
+        let dstOff = spectralN - copyCount
+        for i in 0..<copyCount {
+            let idx = dstOff + i
+            spectralWindowed[idx] = samples[srcOff + i] * hannWindow[idx]
+        }
+
+        spectralReal.withUnsafeMutableBufferPointer { realBuf in
+            spectralImag.withUnsafeMutableBufferPointer { imagBuf in
+                guard let realPtr = realBuf.baseAddress, let imagPtr = imagBuf.baseAddress else { return }
+                var split = DSPSplitComplex(realp: realPtr, imagp: imagPtr)
+                spectralWindowed.withUnsafeBytes { rawIn in
+                    if let base = rawIn.bindMemory(to: DSPComplex.self).baseAddress {
+                        vDSP_ctoz(base, 2, &split, 1, vDSP_Length(spectralHalfN))
+                    }
+                }
+                vDSP_fft_zrip(setupSpectral, &split, 1, spectralLog2N, FFTDirection(kFFTDirection_Forward))
+                let invN = Float(1.0 / Double(spectralN))
+                let scale = Float(2.0 / Double(spectralN))
+                mag[0] = abs(realPtr[0]) * invN
+                mag[spectralHalfN] = abs(imagPtr[0]) * invN
+                for k in 1..<spectralHalfN {
+                    mag[k] = hypot(realPtr[k], imagPtr[k]) * scale
+                }
+            }
+        }
+
+        let binFreq = sampleRate / Double(spectralN)
+        let nyquist = sampleRate * 0.5
+        let loBandBin = max(1, Int(floor((midiFreqs[0] * 0.9) / binFreq)))
+        let hiBandBin = min(
+            spectralHalfN - 1,
+            Int(ceil(min(nyquist - binFreq, midiFreqs[midiCount - 1] * 2.1) / binFreq))
+        )
+        var bandCount = 0
+        if hiBandBin >= loBandBin {
+            for b in loBandBin...hiBandBin {
+                bandScratch[bandCount] = mag[b]
+                bandCount += 1
+            }
+        }
+        var noiseFloor = 0.0
+        if bandCount > 0 {
+            let sorted = bandScratch[0..<bandCount].sorted()
+            noiseFloor = Double(sorted[bandCount >> 1])
+        }
+
+        let minScore = max(absMinScore, noiseFloor * noiseFloorMult)
+        let minF1ForSuppress = max(absMinScore * 0.5, noiseFloor * 3.0)
+
+        for idx in 0..<midiCount {
+            let f0 = midiFreqs[idx]
+            var total = 0.0
+            var f1 = 0.0
+            for (hIdx, weight) in harmonicWeights.enumerated() {
+                let harmonicFreq = f0 * Double(hIdx + 1)
+                if harmonicFreq >= nyquist { break }
+                let centerBin = Int((harmonicFreq / binFreq).rounded())
+                let bLo = max(1, centerBin - 1)
+                let bHi = min(spectralHalfN - 1, centerBin + 1)
+                var peak: Float = 0
+                if bHi >= bLo {
+                    for b in bLo...bHi where mag[b] > peak {
+                        peak = mag[b]
+                    }
+                }
+                let peakD = Double(peak)
+                if hIdx == 0 { f1 = peakD }
+                total += peakD * weight
+            }
+            scores[idx] = total
+            f1Energy[idx] = f1
+            flux[idx] = max(0, total - baseline[idx])
+        }
+
+        var topIdx = -1
+        var topScore = minScore
+        for idx in 0..<midiCount where scores[idx] > topScore {
+            topScore = scores[idx]
+            topIdx = idx
+        }
+        if topIdx != -1 {
+            if topIdx >= 12 {
+                let subIdx = topIdx - 12
+                if scores[subIdx] >= scores[topIdx] * 0.8,
+                   f1Energy[subIdx] >= f1Energy[topIdx] * 0.22,
+                   f1Energy[subIdx] >= minF1ForSuppress {
+                    topIdx = subIdx
+                }
+            }
+            if topIdx + 12 < midiCount {
+                let octIdx = topIdx + 12
+                if scores[octIdx] > scores[topIdx] * 1.1,
+                   f1Energy[octIdx] > f1Energy[topIdx] * 3.0,
+                   f1Energy[topIdx] < minF1ForSuppress {
+                    topIdx = octIdx
+                }
+            }
+        }
+        let topMidi = topIdx == -1 ? nil : minSpectralMidi + topIdx
+
+        var rawIndices: [Int] = []
+        for idx in 0..<midiCount {
+            isRawCandidate[idx] = false
+            if scores[idx] >= minScore,
+               f1Energy[idx] >= minF1ForSuppress * 0.8,
+               f1Energy[idx] >= scores[idx] * 0.04,
+               flux[idx] >= baseline[idx] * fluxBaselineRatio + minFlux,
+               nowMs - lastOnsetMs[idx] >= onsetCooldownMs {
+                isRawCandidate[idx] = true
+                rawIndices.append(idx)
+            }
+        }
+
+        var filteredIndices: [Int] = []
+        for idx in rawIndices {
+            var suppressed = false
+            if (idx >= 1 && scores[idx - 1] >= scores[idx] * 1.25) ||
+               (idx + 1 < midiCount && scores[idx + 1] >= scores[idx] * 1.25) {
+                suppressed = true
+            }
+            if !suppressed, idx >= 12 {
+                let lowerIdx = idx - 12
+                if f1Energy[lowerIdx] >= minF1ForSuppress,
+                   f1Energy[lowerIdx] >= f1Energy[idx] * 0.25,
+                   scores[lowerIdx] >= scores[idx] * 0.75,
+                   (isRawCandidate[lowerIdx] || scores[lowerIdx] >= scores[idx] * 0.95) {
+                    suppressed = true
+                }
+            }
+            if !suppressed, idx + 12 < midiCount {
+                let upperIdx = idx + 12
+                if scores[upperIdx] > scores[idx] * 1.15,
+                   f1Energy[idx] < minF1ForSuppress,
+                   f1Energy[upperIdx] > f1Energy[idx] * 3.0 {
+                    suppressed = true
+                }
+            }
+            if !suppressed, idx >= 19 {
+                let rootIdx = idx - 19
+                if f1Energy[rootIdx] >= minF1ForSuppress,
+                   scores[rootIdx] >= scores[idx] * 2.2,
+                   (isRawCandidate[rootIdx] || f1Energy[rootIdx] >= f1Energy[idx] * 0.6) {
+                    suppressed = true
+                }
+            }
+            if !suppressed {
+                filteredIndices.append(idx)
+            }
+        }
+
+        filteredIndices.sort { flux[$0] > flux[$1] }
+        let chosen = Array(filteredIndices.prefix(maxOnsetsPerFrame))
+        let chosenSet = Set(chosen)
+        var onsetMidis: [Int] = []
+        for idx in chosen {
+            lastOnsetMs[idx] = nowMs
+            onsetMidis.append(minSpectralMidi + idx)
+        }
+
+        for idx in 0..<midiCount {
+            let s = scores[idx]
+            let prev = baseline[idx]
+            if chosenSet.contains(idx) || (prev < absMinScore && s >= minScore) {
+                baseline[idx] = s * 0.85
+            } else if s < prev {
+                baseline[idx] = prev * (1.0 - baselineDecayAlpha) + s * baselineDecayAlpha
+            } else {
+                baseline[idx] = prev * (1.0 - baselineRiseAlpha) + s * baselineRiseAlpha
+            }
+        }
+
+        return (topMidi, onsetMidis)
+    }
 }
 
 @objc(MaestroAudioPlugin)
@@ -317,12 +680,15 @@ public class MaestroAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc override public func load() {
         super.load()
-        micEngine.onFrame = { [weak self] rms, freq, clarity in
-            self?.notifyListeners("pitch", data: [
+        micEngine.onFrame = { [weak self] rms, freq, clarity, topMidi, candidates in
+            var data: [String: Any] = [
                 "rms": rms,
                 "freq": freq,
-                "clarity": clarity
-            ])
+                "clarity": clarity,
+                "candidates": candidates
+            ]
+            data["topMidi"] = topMidi ?? NSNull()
+            self?.notifyListeners("pitch", data: data)
         }
     }
 

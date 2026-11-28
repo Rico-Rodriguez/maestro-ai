@@ -7,9 +7,10 @@ import { createServer } from 'vite';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let viteServer;
 let yinModule;
+let pianoPitchModule;
 
-async function loadYinModule() {
-  if (!yinModule) {
+async function ensureViteServer() {
+  if (!viteServer) {
     viteServer = await createServer({
       root,
       configFile: path.join(root, 'vite.config.ts'),
@@ -17,9 +18,24 @@ async function loadYinModule() {
       appType: 'custom',
       logLevel: 'error',
     });
-    yinModule = await viteServer.ssrLoadModule('/src/input/yin.ts');
+  }
+  return viteServer;
+}
+
+async function loadYinModule() {
+  if (!yinModule) {
+    const server = await ensureViteServer();
+    yinModule = await server.ssrLoadModule('/src/input/yin.ts');
   }
   return yinModule;
+}
+
+async function loadPianoPitchModule() {
+  if (!pianoPitchModule) {
+    const server = await ensureViteServer();
+    pianoPitchModule = await server.ssrLoadModule('/src/input/piano-pitch.ts');
+  }
+  return pianoPitchModule;
 }
 
 after(async () => {
@@ -254,4 +270,126 @@ test('createPitchOnsetTracker re-triggers on a softer ~1.5x RMS repeat after dec
   assert.equal(tracker.process({ midi: 60, rms: 0.0124 }, 220).triggerMidi, 60);
   // Continuing at that level does not double-fire.
   assert.equal(tracker.process({ midi: 60, rms: 0.0125 }, 240).triggerMidi, null);
+});
+
+function makeWeakFundamentalPianoBuffer(freq, sampleRate, length, gain = 1) {
+  const buf = new Float32Array(length);
+  const nyquist = sampleRate / 2;
+  const partials = [
+    [1, 0.22],
+    [2, 0.55],
+    [3, 0.30],
+    [4, 0.14],
+  ];
+  for (let i = 0; i < length; i += 1) {
+    const t = i / sampleRate;
+    let sample = 0;
+    for (const [mult, amp] of partials) {
+      if (freq * mult < nyquist) {
+        sample += amp * Math.sin(2 * Math.PI * freq * mult * t);
+      }
+    }
+    buf[i] = sample * gain;
+  }
+  return buf;
+}
+
+function mixBuffers(a, b) {
+  const out = new Float32Array(a.length);
+  for (let i = 0; i < a.length; i += 1) {
+    out[i] = a[i] + b[i];
+  }
+  return out;
+}
+
+test('detectPitchMpm achieves >= 95% accuracy within 25 cents across all 88 piano keys for sine and weak-fundamental harmonic tones', async () => {
+  const { detectPitchMpm } = await loadPianoPitchModule();
+  const sampleRate = 48000;
+  const bufferSize = 4096;
+  const totalNotes = 108 - 21 + 1;
+
+  let sineAccurate = 0;
+  let weakHarmonicAccurate = 0;
+
+  for (let midi = 21; midi <= 108; midi += 1) {
+    const expectedFreq = midiToFreq(midi);
+
+    const sineRes = detectPitchMpm(makeSineBuffer(expectedFreq, sampleRate, bufferSize), sampleRate);
+    if (sineRes && centsError(sineRes.freq, expectedFreq) <= 25) {
+      sineAccurate += 1;
+    }
+
+    const weakRes = detectPitchMpm(
+      makeWeakFundamentalPianoBuffer(expectedFreq, sampleRate, bufferSize),
+      sampleRate,
+    );
+    if (weakRes && centsError(weakRes.freq, expectedFreq) <= 25) {
+      weakHarmonicAccurate += 1;
+    }
+  }
+
+  const sineAccuracy = sineAccurate / totalNotes;
+  const weakAccuracy = weakHarmonicAccurate / totalNotes;
+
+  assert.ok(
+    sineAccuracy >= 0.95,
+    `expected MPM sine accuracy >= 95%, got ${(sineAccuracy * 100).toFixed(1)}% (${sineAccurate}/${totalNotes})`,
+  );
+  assert.ok(
+    weakAccuracy >= 0.95,
+    `expected MPM weak-fundamental accuracy >= 95%, got ${(weakAccuracy * 100).toFixed(1)}% (${weakHarmonicAccurate}/${totalNotes})`,
+  );
+  assert.equal(detectPitchMpm(new Float32Array(bufferSize), sampleRate), null);
+});
+
+test('createSpectralPianoDetector detects G4 onset over decaying C4 and 2-note C4+E4 chord without re-triggering on decay', async () => {
+  const { createSpectralPianoDetector } = await loadPianoPitchModule();
+  const sampleRate = 48000;
+  const fftSize = 4096;
+  const c4Freq = midiToFreq(60);
+  const e4Freq = midiToFreq(64);
+  const g4Freq = midiToFreq(67);
+
+  // Scenario 1: Strike C4, let it decay, then strike G4 while C4 continues decaying.
+  const detector1 = createSpectralPianoDetector(fftSize);
+  const c4Onset = detector1.process(makePianoHarmonicBuffer(c4Freq, sampleRate, fftSize), sampleRate, 0);
+  assert.equal(c4Onset.topMidi, 60);
+  assert.deepEqual(c4Onset.onsetMidis, [60]);
+
+  for (let frame = 1; frame <= 8; frame += 1) {
+    const decayGain = Math.pow(0.86, frame);
+    const raw = makePianoHarmonicBuffer(c4Freq, sampleRate, fftSize);
+    const decayBuf = new Float32Array(fftSize);
+    for (let i = 0; i < fftSize; i += 1) decayBuf[i] = raw[i] * decayGain;
+    const res = detector1.process(decayBuf, sampleRate, frame * 20);
+    assert.deepEqual(res.onsetMidis, []);
+  }
+
+  const decayingC4 = makeWeakFundamentalPianoBuffer(c4Freq, sampleRate, fftSize, 0.25);
+  const freshG4 = makePianoHarmonicBuffer(g4Freq, sampleRate, fftSize);
+  const g4OverC4 = detector1.process(mixBuffers(decayingC4, freshG4), sampleRate, 200);
+  assert.ok(
+    g4OverC4.onsetMidis.includes(67),
+    `expected G4 (67) onset over decaying C4, got ${JSON.stringify(g4OverC4.onsetMidis)}`,
+  );
+  assert.equal(g4OverC4.onsetMidis.includes(60), false);
+
+  // Scenario 2: 2-note C4 + E4 chord onset, then decay without re-triggering.
+  const detector2 = createSpectralPianoDetector(fftSize);
+  const chordBuf = mixBuffers(
+    makePianoHarmonicBuffer(c4Freq, sampleRate, fftSize),
+    makePianoHarmonicBuffer(e4Freq, sampleRate, fftSize),
+  );
+  const chordOnset = detector2.process(chordBuf, sampleRate, 0);
+  assert.deepEqual([...chordOnset.onsetMidis].sort((a, b) => a - b), [60, 64]);
+
+  for (let frame = 1; frame <= 10; frame += 1) {
+    const decay = Math.pow(0.85, frame);
+    const decayedChord = new Float32Array(fftSize);
+    for (let i = 0; i < fftSize; i += 1) {
+      decayedChord[i] = chordBuf[i] * decay;
+    }
+    const res = detector2.process(decayedChord, sampleRate, frame * 25);
+    assert.deepEqual(res.onsetMidis, []);
+  }
 });

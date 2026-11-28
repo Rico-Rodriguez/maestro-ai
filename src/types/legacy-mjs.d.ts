@@ -14,7 +14,13 @@ declare global {
   var __maestroNativeMic:
     | {
         start: (
-          onFrame: (frame: { rms: number; freq: number; clarity: number }) => void,
+          onFrame: (frame: {
+            rms: number;
+            freq: number;
+            clarity: number;
+            topMidi?: number | null;
+            candidates?: number[];
+          }) => void,
         ) => Promise<() => Promise<void>>;
       }
     | undefined;
