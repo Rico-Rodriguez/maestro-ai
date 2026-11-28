@@ -7,6 +7,7 @@ import { useKidsInput, type KidsGuide, type RegisterInput } from './kids-audio';
 
 type Props = {
   song: KidsSong;
+  micActive: boolean;
   mode: SongMode;
   startingNote: number;
   settings: KidsSettings;
@@ -17,7 +18,7 @@ type Props = {
   save: (cursor: number) => void;
 };
 
-export default function KidsSongLesson({ song, mode, startingNote, settings, stage, guide, register, back, save }: Props) {
+export default function KidsSongLesson({ micActive, song, mode, startingNote, settings, stage, guide, register, back, save }: Props) {
   const { phrases, score } = song;
   const [cursor, setCursor] = useState(startingNote);
   const cursorRef = useRef(startingNote);
@@ -26,6 +27,7 @@ export default function KidsSongLesson({ song, mode, startingNote, settings, sta
   const [replay, setReplay] = useState(0);
   const [playing, setPlaying] = useState(mode === 'listen');
   const [demoPitch, setDemoPitch] = useState<number>();
+  const [hold, setHold] = useState<{ cursor: number; pitch: number; durationMs: number; until: number }>();
   const phrase = phrases[phraseIndex];
   const phraseStart = phraseIndex * 4;
   const phraseEnd = phraseStart + phrase.length;
@@ -40,6 +42,7 @@ export default function KidsSongLesson({ song, mode, startingNote, settings, sta
   const keys = keyboardNotes(settings.keys, stage, phrase.map((event) => event.pitch));
 
   function setPosition(next: number) {
+    setHold(undefined);
     cursorRef.current = next;
     setCursor(next);
     if (!listenMode) save(next);
@@ -72,11 +75,29 @@ export default function KidsSongLesson({ song, mode, startingNote, settings, sta
     guide.stop();
     setDemoPitch(undefined);
     setMistakes(0);
-    setPosition(cursorRef.current + 1);
+    const event = score.events[cursorRef.current];
+    if (event.duration > 1) {
+      const durationMs = event.durationSec * 1000;
+      setHold({ cursor: cursorRef.current, pitch, durationMs, until: performance.now() + durationMs });
+    } else {
+      setPosition(cursorRef.current + 1);
+    }
   });
 
   useEffect(() => {
-    if (!guideMode || target === undefined) return;
+    if (!hold) return;
+    if (!held.has(hold.pitch)) {
+      setHold(undefined);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (cursorRef.current === hold.cursor && !document.hidden) setPosition(hold.cursor + 1);
+    }, Math.max(0, hold.until - performance.now()));
+    return () => window.clearTimeout(timer);
+  }, [hold, held]);
+
+  useEffect(() => {
+    if (!guideMode || micActive || target === undefined) return;
     let reminders = 0;
     const demonstrate = () => {
       if (document.hidden) return;
@@ -87,7 +108,7 @@ export default function KidsSongLesson({ song, mode, startingNote, settings, sta
     };
     guide.after(680, demonstrate);
     return guide.stop;
-  }, [cursor, target, instruction, guideMode, replay, guide]);
+  }, [cursor, target, instruction, guideMode, micActive, replay, guide]);
 
   useEffect(() => {
     if (!listenMode || !playing || cursorRef.current >= phraseEnd) return;
@@ -130,6 +151,7 @@ export default function KidsSongLesson({ song, mode, startingNote, settings, sta
   const status = finished ? (listenMode ? 'That was lovely.' : 'You played the whole song.')
     : phraseDone ? (listenMode ? 'Ready for the next phrase?' : 'You finished a phrase.')
       : listenMode ? (playing ? 'Listen along' : 'Ready to listen?')
+        : hold ? 'Keep holding…' : cue && score.events[cursor]?.duration > 1 ? (guideMode ? `Hold ${cue.letter} until the trail fills.` : 'Hold the next note until the trail fills.')
         : guideMode ? instruction : 'Play this phrase on your own.';
 
   return (
@@ -159,13 +181,14 @@ export default function KidsSongLesson({ song, mode, startingNote, settings, sta
           }}>{playing ? <Pause size={18} /> : <Play size={18} />}{playing ? 'Pause' : 'Listen'}</button>}
           {guideMode && !phraseDone && <button type="button" className="kids-control" onClick={() => {
             guide.stop();
-            setReplay(replay + 1);
+            if (target !== undefined) guide.note(target);
           }}><Volume2 size={20} /> Hear the note</button>}
           <button type="button" className="kids-control" onClick={restart}><RotateCcw size={17} /> Restart</button>
         </div>
       </div>
       <KidsPiano notes={keys} aids={listenMode ? 'shapes' : aids} target={guideMode ? target : undefined} flourish={mistakes > 0}
-        playing={demoPitch} held={held} onInput={onInput} />
+        accessibleHoldMs={target !== undefined && score.events[cursor].duration > 1 ? score.events[cursor].durationSec * 1000 + 100 : undefined}
+        hold={hold} playing={demoPitch} held={held} onInput={onInput} />
       {listenMode && <p className="kids-listen-label"><Headphones size={16} /> Maestro Star is playing the melody.</p>}
     </div>
   );

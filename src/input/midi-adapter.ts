@@ -3,6 +3,10 @@ import type { MidiAccessState, MidiDeviceInfo, NoteInput } from './types';
 type NoteListener = (event: NoteInput) => void;
 type StateListener = (state: MidiAccessState, devices: MidiDeviceInfo[]) => void;
 
+function midiRequest() {
+  return globalThis.__maestroRequestMIDIAccess ?? globalThis.navigator?.requestMIDIAccess?.bind(navigator);
+}
+
 export class MidiInputController {
   private access: MIDIAccess | null = null;
   private state: MidiAccessState = 'unknown';
@@ -32,12 +36,16 @@ export class MidiInputController {
     return this.state;
   }
 
+  getScanMessage(): string | undefined {
+    return (this.access as (MIDIAccess & { scanMessage?: string }) | null)?.scanMessage;
+  }
+
   getDevices(): MidiDeviceInfo[] {
     return this.devices;
   }
 
   async probeIfPermitted(): Promise<MidiAccessState> {
-    if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
+    if (!midiRequest()) {
       this.setState('unsupported', []);
       return 'unsupported';
     }
@@ -68,7 +76,8 @@ export class MidiInputController {
   }
 
   async connect(options?: { interactive?: boolean; presentBluetooth?: boolean }): Promise<MidiAccessState> {
-    if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
+    const request = midiRequest();
+    if (!request) {
       this.setState('unsupported', []);
       return 'unsupported';
     }
@@ -88,10 +97,9 @@ export class MidiInputController {
 
     const callEpoch = this.epoch;
     const midiOptions = (
-      isNativeMidi ? { sysex: false, presentBluetooth: options?.presentBluetooth === true } : { sysex: false }
+      isNativeMidi ? { sysex: false, ...(interactive && !options?.presentBluetooth ? { rescan: true } : {}), presentBluetooth: options?.presentBluetooth === true } : { sysex: false }
     ) as MIDIOptions;
-    const pending = navigator
-      .requestMIDIAccess(midiOptions)
+    const pending = request(midiOptions)
       .then((access): MidiAccessState => {
         if (callEpoch !== this.epoch) {
           return this.state;
@@ -159,7 +167,7 @@ export class MidiInputController {
     if (!data || data.length < 2) return;
 
     const status = data[0];
-    if (status >= 0xf0 || (status & 0x0f) === 9) return;
+    if (status >= 0xf0) return;
 
     const cmd = status & 0xf0;
     const data1 = data[1];

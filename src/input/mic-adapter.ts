@@ -8,7 +8,7 @@ import {
 } from './yin';
 
 const FRAME_INTERVAL_MS = 33;
-const NOTE_HOLD_MS = 280;
+const RELEASE_GRACE_MS = 160;
 const MAX_CENTS_FOR_NOTE = 45;
 const MIN_CLARITY_FOR_NOTE = 0.72;
 
@@ -48,24 +48,27 @@ function processMicFrame(
     !gated && reading && reading.clarity >= MIN_CLARITY_FOR_NOTE && Math.abs(reading.centsOff) < MAX_CENTS_FOR_NOTE
       ? { midi: reading.midi, rms }
       : null;
-  const { triggerMidi } = tracker.process(trackerInput, nowMs);
-  if (triggerMidi === null) return;
+  const { activeMidi, triggerMidi } = tracker.process(trackerInput, nowMs);
+  if (activeMidi === null || trackerInput?.midi !== activeMidi) return;
 
-  const existingTimer = pendingOffTimers.get(triggerMidi);
-  if (existingTimer !== undefined) {
-    clearTimeout(existingTimer);
-    pendingOffTimers.delete(triggerMidi);
+  // A confident frame renews the sounding note. Silence or a stalled capture
+  // releases it after a short grace period for noisy frames.
+  for (const [pitch, timer] of pendingOffTimers) {
+    clearTimeout(timer);
+    if (pitch !== activeMidi || triggerMidi !== null) {
+      pendingOffTimers.delete(pitch);
+      opts.onNote({ kind: 'off', pitch, source: 'mic', timeMs: nowMs });
+    }
   }
-
-  const velocity = Math.max(55, Math.min(110, Math.round(64 + rms * 250)));
-  opts.onNote({ kind: 'on', pitch: triggerMidi, velocity, source: 'mic', timeMs: nowMs });
-
+  if (!pendingOffTimers.has(activeMidi)) {
+    const velocity = Math.max(55, Math.min(110, Math.round(64 + rms * 250)));
+    opts.onNote({ kind: 'on', pitch: activeMidi, velocity, source: 'mic', timeMs: nowMs });
+  }
   const offTimer = setTimeout(() => {
-    pendingOffTimers.delete(triggerMidi);
-    if (!isEpochCurrent()) return;
-    opts.onNote({ kind: 'off', pitch: triggerMidi, source: 'mic', timeMs: performance.now() });
-  }, NOTE_HOLD_MS);
-  pendingOffTimers.set(triggerMidi, offTimer);
+    pendingOffTimers.delete(activeMidi);
+    if (isEpochCurrent()) opts.onNote({ kind: 'off', pitch: activeMidi, source: 'mic', timeMs: performance.now() });
+  }, RELEASE_GRACE_MS);
+  pendingOffTimers.set(activeMidi, offTimer);
 }
 
 export type MicControllerOptions = {
@@ -211,7 +214,7 @@ export class MicInputController {
       lastSampleMs = now;
 
       this.analyser.getFloatTimeDomainData(buffer);
-      const rms = computeRms(buffer);
+      const rms = computeRms(buffer.subarray(-1024));
       const yin = detectPitchYin(buffer, this.audioContext.sampleRate);
       processMicFrame(
         rms,

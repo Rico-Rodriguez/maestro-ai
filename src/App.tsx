@@ -233,7 +233,7 @@ export default function App() {
       setMidiNotice('MIDI permission denied. Check MIDI access in device or browser settings.');
     } else if (state === 'ready' && !presentBluetooth) {
       setMidiNotice(
-        'No USB MIDI input found. Connect the piano’s USB MIDI port with a data cable, then tap Scan USB again.',
+        midiController.getScanMessage() ?? 'No USB MIDI input found. Connect the piano’s USB MIDI port with a data cable, then tap Scan USB again.',
       );
     }
   }, [midiController]);
@@ -303,7 +303,7 @@ export default function App() {
 
   return (
     <>
-      {!inStudio && <MaestroKids data={kidsData} update={updateKids} register={registerKidsInput}
+      {!inStudio && <MaestroKids micActive={micActive} data={kidsData} update={updateKids} register={registerKidsInput}
         midiSound={!muteLocalForMidi} openStudio={() => {
           setInStudio(true);
           setStudioOpened(true);

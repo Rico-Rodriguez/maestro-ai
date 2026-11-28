@@ -237,6 +237,8 @@ export default function PracticeStudio({
     score ? createPracticeState(score) : EMPTY_PRACTICE_STATE,
   );
   const [userPressedNotes, setUserPressedNotes] = useState<Set<number>>(() => new Set());
+  const heldPitchesRef = useRef(userPressedNotes);
+  heldPitchesRef.current = userPressedNotes;
   const [userSustainDown, setUserSustainDown] = useState(false);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 390,
@@ -297,7 +299,8 @@ export default function PracticeStudio({
   const schedulerRef = useRef<PlaybackScheduler | null>(null);
   const tempoScaleRef = useRef(tempoScale);
   const metronomeOnRef = useRef(metronomeOn);
-  const guideSoundOnRef = useRef(guideSoundOn);
+  const audibleGuide = guideSoundOn && (!micActive || headphonesMode);
+  const guideSoundOnRef = useRef(audibleGuide);
   const muteLocalForMidiRef = useRef(muteLocalForMidi);
   const headphonesModeRef = useRef(headphonesMode);
   const octaveShiftRef = useRef(octaveShift);
@@ -309,7 +312,7 @@ export default function PracticeStudio({
   scoreRef.current = score;
   tempoScaleRef.current = tempoScale;
   metronomeOnRef.current = metronomeOn;
-  guideSoundOnRef.current = guideSoundOn;
+  guideSoundOnRef.current = audibleGuide;
   muteLocalForMidiRef.current = muteLocalForMidi;
   headphonesModeRef.current = headphonesMode;
   octaveShiftRef.current = octaveShift;
@@ -487,7 +490,7 @@ export default function PracticeStudio({
       loop: practiceState.loop,
       tempoScale,
       metronomeOn,
-      guideSoundOn,
+      guideSoundOn: audibleGuide,
     });
   }, [
     practiceState.mode,
@@ -495,7 +498,7 @@ export default function PracticeStudio({
     practiceState.loop,
     tempoScale,
     metronomeOn,
-    guideSoundOn,
+    audibleGuide,
   ]);
 
   useEffect(() => {
@@ -524,6 +527,7 @@ export default function PracticeStudio({
         type: 'tick',
         dtSec,
         tempo: baseBpm * tempoScaleRef.current,
+        heldPitches: heldPitchesRef.current,
       });
 
       if (next.beat !== prev.beat) {
@@ -1016,11 +1020,12 @@ export default function PracticeStudio({
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-xs font-medium">Guide piano</div>
-                  <div className={`text-[11px] ${mutedText}`}>Plays reference notes in Tempo mode</div>
+                  <div className={`text-[11px] ${mutedText}`}>{micActive && !headphonesMode ? 'Use headphones to hear reference notes while the mic is listening.' : 'Plays reference notes in Tempo mode'}</div>
                 </div>
                 <input
                   type="checkbox"
-                  checked={guideSoundOn}
+                  disabled={micActive && !headphonesMode}
+                  checked={audibleGuide}
                   onChange={(e) => setGuideSoundOn(e.target.checked)}
                   className={`h-4 w-4 ${accentInput}`}
                 />
@@ -1207,7 +1212,7 @@ export default function PracticeStudio({
                           : midiState === 'unsupported'
                             ? 'Web MIDI unsupported'
                             : midiState === 'ready'
-                              ? 'Ready · no device plugged in'
+                              ? 'No MIDI input connected'
                               : 'Not connected'}
                     </div>
                   </div>
@@ -1228,7 +1233,7 @@ export default function PracticeStudio({
                 </p>}
                 {midiDevices.length === 0 ? (
                   <p className={`text-[11px] leading-snug ${mutedText}`}>
-                    Connect the piano’s USB MIDI port to your phone, then tap Scan USB.
+                    {midiController.getScanMessage() || 'Connect the piano’s USB MIDI port to your phone, then tap Scan USB.'}
                   </p>
                 ) : null}
               </div>
