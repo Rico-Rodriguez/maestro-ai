@@ -182,3 +182,76 @@ test('a quiet repeat after decay counts once even below 0.012 RMS', async () => 
   const attacks = levels.map((rms, i) => tracker.process({ midi: 60, rms }, i * 40).triggerMidi);
   assert.deepEqual(attacks, [null, 60, null, null, null, 60, null, null]);
 });
+
+test('detectPitchYin detects a tone present only in the newest half (2048..4095) of a 4096-sample buffer', async () => {
+  const { detectPitchYin } = await loadYinModule();
+  const sampleRate = 48000;
+  const targetFreq = midiToFreq(69); // A4 = 440 Hz
+  const buf = new Float32Array(4096);
+  const tail = makePianoHarmonicBuffer(targetFreq, sampleRate, 2048);
+  buf.set(tail, 2048);
+
+  const res = detectPitchYin(buf, sampleRate);
+  assert.ok(res !== null, 'expected YIN to detect tone in newest half of buffer');
+  assert.ok(
+    centsError(res.freq, targetFreq) <= 25,
+    `expected <= 25 cents error, got ${centsError(res.freq, targetFreq).toFixed(2)}`,
+  );
+});
+
+test('createPitchOnsetTracker tolerates a single null glitch frame within 60ms without resetting candidate confirmation', async () => {
+  const { createPitchOnsetTracker } = await loadYinModule();
+  const tracker = createPitchOnsetTracker();
+
+  assert.deepEqual(tracker.process({ midi: 64, rms: 0.05 }, 0), {
+    triggerMidi: null,
+    activeMidi: null,
+  });
+  // Single null frame 20ms later (<= 60ms) preserves candidate.
+  assert.deepEqual(tracker.process(null, 20), {
+    triggerMidi: null,
+    activeMidi: null,
+  });
+  // Next matching frame confirms and triggers E4.
+  assert.deepEqual(tracker.process({ midi: 64, rms: 0.05 }, 40), {
+    triggerMidi: 64,
+    activeMidi: 64,
+  });
+
+  // A null gap > 60ms clears candidate confirmation.
+  assert.deepEqual(tracker.process({ midi: 67, rms: 0.05 }, 100), {
+    triggerMidi: null,
+    activeMidi: 64,
+  });
+  assert.deepEqual(tracker.process(null, 170), {
+    triggerMidi: null,
+    activeMidi: 64,
+  });
+  assert.deepEqual(tracker.process({ midi: 67, rms: 0.05 }, 190), {
+    triggerMidi: null,
+    activeMidi: 64,
+  });
+  assert.deepEqual(tracker.process({ midi: 67, rms: 0.05 }, 210), {
+    triggerMidi: 67,
+    activeMidi: 67,
+  });
+});
+
+test('createPitchOnsetTracker re-triggers on a softer ~1.5x RMS repeat after decay while steady sustain never double-fires', async () => {
+  const { createPitchOnsetTracker } = await loadYinModule();
+  const tracker = createPitchOnsetTracker();
+
+  assert.equal(tracker.process({ midi: 60, rms: 0.02 }, 0).triggerMidi, null);
+  assert.equal(tracker.process({ midi: 60, rms: 0.02 }, 20).triggerMidi, 60);
+
+  // Steady sustain never double-fires.
+  for (let t = 40; t <= 160; t += 20) {
+    assert.equal(tracker.process({ midi: 60, rms: 0.019 }, t).triggerMidi, null);
+  }
+
+  // Decays to 0.008 then repeats softly to 0.0124 (~1.55x RMS rise >= 0.0012).
+  assert.equal(tracker.process({ midi: 60, rms: 0.008 }, 180).triggerMidi, null);
+  assert.equal(tracker.process({ midi: 60, rms: 0.0124 }, 220).triggerMidi, 60);
+  // Continuing at that level does not double-fire.
+  assert.equal(tracker.process({ midi: 60, rms: 0.0125 }, 240).triggerMidi, null);
+});

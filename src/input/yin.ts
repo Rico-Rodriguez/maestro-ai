@@ -31,10 +31,11 @@ export function detectPitchYin(
 
   const minFreq = options?.minFreq ?? 27;
   const maxFreq = options?.maxFreq ?? 4250;
-  const threshold = options?.threshold ?? 0.18;
+  const threshold = options?.threshold ?? 0.20;
   const rmsGate = options?.rmsGate ?? 0.0015;
 
-  const rms = computeRms(buffer);
+  const envelopeLength = Math.min(1024, buffer.length);
+  const rms = computeRms(buffer.subarray(buffer.length - envelopeLength));
   if (!Number.isFinite(rms) || rms < rmsGate) return null;
 
   const minLag = Math.max(2, Math.floor(sampleRate / maxFreq));
@@ -44,11 +45,12 @@ export function detectPitchYin(
   const windowSize = Math.min(Math.floor(buffer.length / 2), buffer.length - maxLag);
   if (windowSize <= 0) return null;
 
+  const base = buffer.length - windowSize;
   const diff = new Float32Array(maxLag + 1);
   for (let tau = 1; tau <= maxLag; tau += 1) {
     let sum = 0;
     for (let j = 0; j < windowSize; j += 2) {
-      const delta = buffer[j] - buffer[j + tau];
+      const delta = buffer[base + j] - buffer[base + j - tau];
       sum += delta * delta;
     }
     diff[tau] = sum;
@@ -82,7 +84,7 @@ export function detectPitchYin(
         minTau = tau;
       }
     }
-    if (minVal >= 0.28) return null;
+    if (minVal >= 0.36) return null;
     bestTau = minTau;
   }
 
@@ -117,15 +119,17 @@ export type PitchOnsetTracker = {
 };
 
 const CONFIRM_FRAMES = 2;
+const CANDIDATE_GLITCH_MS = 60;
 const SILENCE_RELEASE_MS = 100;
 const REATTACK_MIN_INTERVAL_MS = 140;
-const REATTACK_RMS_RATIO = 1.75;
-const REATTACK_MIN_RISE = 0.0015;
+const REATTACK_RMS_RATIO = 1.45;
+const REATTACK_MIN_RISE = 0.0012;
 
 export function createPitchOnsetTracker(): PitchOnsetTracker {
   let activeMidi: number | null = null;
   let candidateMidi: number | null = null;
   let candidateCount = 0;
+  let candidateLastSeenMs = -Infinity;
   let lastTriggerTimeMs = -Infinity;
   let minRmsSinceTrigger = Infinity;
   let nullSinceMs: number | null = null;
@@ -133,8 +137,10 @@ export function createPitchOnsetTracker(): PitchOnsetTracker {
   return {
     process(reading, timeMs) {
       if (reading === null) {
-        candidateMidi = null;
-        candidateCount = 0;
+        if (candidateMidi !== null && timeMs - candidateLastSeenMs > CANDIDATE_GLITCH_MS) {
+          candidateMidi = null;
+          candidateCount = 0;
+        }
         if (nullSinceMs === null) {
           nullSinceMs = timeMs;
         }
@@ -171,6 +177,7 @@ export function createPitchOnsetTracker(): PitchOnsetTracker {
         candidateMidi = reading.midi;
         candidateCount = 1;
       }
+      candidateLastSeenMs = timeMs;
 
       if (candidateCount >= CONFIRM_FRAMES) {
         activeMidi = reading.midi;

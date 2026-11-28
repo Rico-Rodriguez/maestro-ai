@@ -1,5 +1,3 @@
-import StudioKidsSettings, { STUDIO_SECTIONS, type StudioSection } from './StudioKidsSettings';
-import type { KidsData, KidsSettings } from '../music/kids-learning';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AudioLines,
@@ -81,8 +79,6 @@ export interface PracticeStudioProps {
   darkMode: boolean;
   onToggleDarkMode?: () => void;
   showSettings: boolean;
-  kidsData: KidsData;
-  onKidsSettings: (settings: Partial<KidsSettings>) => void;
   muteLocalForMidi: boolean;
   onMuteLocalForMidi: (mute: boolean) => void;
   onCloseSettings: () => void;
@@ -130,9 +126,9 @@ const VOICE_OPTIONS: readonly { id: InstrumentVoice; label: string }[] = [
 ];
 
 const LAYOUT_OPTIONS: readonly { id: StudioViewLayout; label: string }[] = [
-  { id: 'falling', label: 'Falling notes' },
-  { id: 'notation', label: 'Sheet music' },
-  { id: 'combined', label: 'Both' },
+  { id: 'falling', label: 'Falling' },
+  { id: 'notation', label: 'Sheet' },
+  { id: 'combined', label: 'Split' },
 ];
 
 const HAND_OPTIONS: readonly { id: HandFilter; label: string }[] = [
@@ -155,8 +151,8 @@ const COLOR_MODE_OPTIONS: readonly { id: ColorMode; label: string }[] = [
 ];
 
 const GROWNUP_PRACTICE_MODES: readonly { id: PracticeMode; label: string }[] = [
-  { id: 'wait', label: 'Learn' },
-  { id: 'tempo', label: 'Tempo' },
+  { id: 'wait', label: 'Play along' },
+  { id: 'tempo', label: 'Keep time' },
   { id: 'listen', label: 'Listen' },
 ];
 
@@ -213,8 +209,6 @@ export default function PracticeStudio({
   darkMode,
   onToggleDarkMode,
   showSettings,
-  kidsData,
-  onKidsSettings,
   muteLocalForMidi,
   onMuteLocalForMidi,
   onCloseSettings: closeSettings,
@@ -237,8 +231,6 @@ export default function PracticeStudio({
     score ? createPracticeState(score) : EMPTY_PRACTICE_STATE,
   );
   const [userPressedNotes, setUserPressedNotes] = useState<Set<number>>(() => new Set());
-  const heldPitchesRef = useRef(userPressedNotes);
-  heldPitchesRef.current = userPressedNotes;
   const [userSustainDown, setUserSustainDown] = useState(false);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 390,
@@ -274,15 +266,14 @@ export default function PracticeStudio({
   const [tempoScale, setTempoScale] = useState(0.85);
   const [metronomeOn, setMetronomeOn] = useState(false);
   const [guideSoundOn, setGuideSoundOn] = useState(true);
-  const [section, setSection] = useState<StudioSection>('profile');
   const [lastMidiNote, setLastMidiNote] = useState<number | null>(null);
   useEffect(() => {
     setLastMidiNote(null);
-    if (!showSettings || section !== 'connect' || !midiDevices.length) return;
+    if (!showSettings || !midiDevices.length) return;
     return midiController.subscribe((event) => {
       if (event.kind === 'on') setLastMidiNote(event.pitch);
     });
-  }, [showSettings, section, midiController, midiDevices]);
+  }, [showSettings, midiController, midiDevices]);
 
   const [headphonesMode, setHeadphonesMode] = useState(false);
   const [voice, setVoice] = useState<InstrumentVoice>('grand-piano');
@@ -527,7 +518,6 @@ export default function PracticeStudio({
         type: 'tick',
         dtSec,
         tempo: baseBpm * tempoScaleRef.current,
-        heldPitches: heldPitchesRef.current,
       });
 
       if (next.beat !== prev.beat) {
@@ -844,6 +834,17 @@ export default function PracticeStudio({
     return gardenFromGrades(score.events, practiceState.grades);
   }, [score, practiceState.finished, practiceState.grades]);
 
+  const seedWindow = useMemo(() => {
+    const chords = practiceState.chords;
+    if (chords.length === 0) return [];
+    const maxSeeds = 24;
+    const start =
+      chords.length <= maxSeeds
+        ? 0
+        : Math.max(0, Math.min(chords.length - maxSeeds, practiceState.cursor - 8));
+    return chords.slice(start, start + maxSeeds);
+  }, [practiceState.chords, practiceState.cursor]);
+
   const unopenedSaved = useMemo(() => {
     const openIds = new Set(sessionScores.map((s) => s.id));
     return savedScores.filter((row) => !openIds.has(`musescore:${row.scoreId}`));
@@ -903,13 +904,11 @@ export default function PracticeStudio({
   const songWiderThanKeys = Boolean(
     score && (score.minPitch < pianoLayout.minMidi || score.maxPitch > pianoLayout.maxMidi),
   );
-  const isNarrowSongFit = Boolean(
+  const showBiggerKeys = Boolean(
     score &&
       !songWiderThanKeys &&
-      viewportWidth < 700 &&
-      manualRangeOverride &&
-      rangeMode === 'auto' &&
-      score.maxPitch - score.minPitch > 24,
+      (rangeMode === 'auto' || rangeMode === '61' || rangeMode === '88') &&
+      pianoLayout.whiteCount > 16,
   );
 
   const renderKeyboard = (flushTop: boolean) => (
@@ -973,16 +972,8 @@ export default function PracticeStudio({
             </div>
           </div>
 
-          <nav aria-label="Studio settings categories" className="mb-4 flex flex-wrap gap-2">
-            {STUDIO_SECTIONS.map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={section === id} onClick={() => setSection(id)}
-                className={`min-h-10 rounded-xl border px-3 text-sm font-bold ${section === id ? accentFill : controlBtn}`}>{label}</button>
-            ))}
-          </nav>
-          <div key={section} className={`space-y-4 ${drawerCard}`}>
-            <h3 className="text-base font-extrabold">{STUDIO_SECTIONS.find(([id]) => id === section)?.[1]}</h3>
-            <StudioKidsSettings section={section} data={kidsData} onSettings={onKidsSettings} />
-            {section === "learning" && <>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            <div className={`space-y-4 ${drawerCard}`}>
               <div>
                 <div className="mb-1.5 text-xs font-medium">Practice mode</div>
                 <div className={`inline-flex flex-wrap items-center rounded-[12px] p-1 ${segmentedTrack}`}>
@@ -1000,38 +991,25 @@ export default function PracticeStudio({
                   ))}
                 </div>
               </div>
-                <div>
-                  <div className="mb-1.5 text-xs font-medium">Hand focus</div>
-                  <div className={`inline-flex items-center rounded-[12px] p-1 ${segmentedTrack}`}>
-                    {HAND_OPTIONS.map((h) => (
-                      <button
-                        key={h.id}
-                        type="button"
-                        onClick={() => handleHandChange(h.id)}
-                        className={`h-8 rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 ${
-                          practiceState.handFilter === h.id ? segmentedActive : segmentedInactive
-                        }`}
-                      >
-                        {h.label}
-                      </button>
-                    ))}
-                  </div>
+
+              <div>
+                <div className="mb-1.5 text-xs font-medium">View</div>
+                <div className={`inline-flex items-center rounded-[12px] p-1 ${segmentedTrack}`}>
+                  {LAYOUT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setViewLayout(opt.id)}
+                      className={`h-8 rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 ${
+                        viewLayout === opt.id ? segmentedActive : segmentedInactive
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-xs font-medium">Guide piano</div>
-                  <div className={`text-[11px] ${mutedText}`}>{micActive && !headphonesMode ? 'Use headphones to hear reference notes while the mic is listening.' : 'Plays reference notes in Tempo mode'}</div>
-                </div>
-                <input
-                  type="checkbox"
-                  disabled={micActive && !headphonesMode}
-                  checked={audibleGuide}
-                  onChange={(e) => setGuideSoundOn(e.target.checked)}
-                  className={`h-4 w-4 ${accentInput}`}
-                />
               </div>
-            </>}
-            {section === "piano" && <>
+
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-xs font-medium">
                   <span>Key size</span>
@@ -1071,48 +1049,84 @@ export default function PracticeStudio({
                   ))}
                 </div>
               </div>
-                <div>
-                  <div className="mb-1.5 text-xs font-medium">Note colors</div>
-                  <div className={`inline-flex items-center rounded-[12px] p-1 ${segmentedTrack}`}>
-                    {COLOR_MODE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setColorMode(opt.id)}
-                        className={`h-8 rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 ${
-                          colorMode === opt.id ? segmentedActive : segmentedInactive
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-            </>}
-            {section === "sound" && <>
+
               <div>
-                <div className="mb-1.5 text-xs font-medium">Speed</div>
+                <div className="mb-1.5 text-xs font-medium">Hand focus</div>
                 <div className={`inline-flex items-center rounded-[12px] p-1 ${segmentedTrack}`}>
-                  <button
-                    type="button"
-                    onClick={() => setTempoScale(0.65)}
-                    className={`h-8 rounded-[8px] px-3 text-xs font-medium transition-colors duration-150 ${
-                      tempoScale <= 0.7 ? segmentedActive : segmentedInactive
-                    }`}
-                  >
-                    Slow
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTempoScale(0.85)}
-                    className={`h-8 rounded-[8px] px-3 text-xs font-medium transition-colors duration-150 ${
-                      tempoScale > 0.7 ? segmentedActive : segmentedInactive
-                    }`}
-                  >
-                    Normal
-                  </button>
+                  {HAND_OPTIONS.map((h) => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => handleHandChange(h.id)}
+                      className={`h-8 rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 ${
+                        practiceState.handFilter === h.id ? segmentedActive : segmentedInactive
+                      }`}
+                    >
+                      {h.label}
+                    </button>
+                  ))}
                 </div>
               </div>
+
+              <div>
+                <div className="mb-1.5 text-xs font-medium">Note colors</div>
+                <div className={`inline-flex items-center rounded-[12px] p-1 ${segmentedTrack}`}>
+                  {COLOR_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setColorMode(opt.id)}
+                      className={`h-8 rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 ${
+                        colorMode === opt.id ? segmentedActive : segmentedInactive
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(sessionScores.length > 0 || unopenedSaved.length > 0) && (
+                <div>
+                  <div className="mb-1.5 text-xs font-medium">Switch score</div>
+                  <select
+                    aria-label="Open score"
+                    value={selectValue}
+                    disabled={scoreBusy}
+                    onChange={(e) => handleScoreDropdown(e.target.value)}
+                    className={`h-10 w-full truncate rounded-[12px] border px-3 text-xs font-medium focus:outline-none ${
+                      darkMode
+                        ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22] text-[#f3eaf0]'
+                        : 'border-[#2a1d22]/[0.08] bg-[#fffdfb] text-[#2a1d22]'
+                    }`}
+                  >
+                    {!score || score.id.startsWith('toddler:') ? (
+                      <option value="">Choose uploaded or saved score</option>
+                    ) : null}
+                    {sessionScores.length > 0 ? (
+                      <optgroup label="Opened">
+                        {sessionScores.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.title}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                    {unopenedSaved.length > 0 ? (
+                      <optgroup label="Saved library">
+                        {unopenedSaved.map((row) => (
+                          <option key={row.scoreId} value={`saved:${row.scoreId}`}>
+                            {row.title}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className={`space-y-4 ${drawerCard}`}>
               <div>
                 <div className="flex items-center justify-between text-xs font-medium">
                   <span>
@@ -1155,8 +1169,27 @@ export default function PracticeStudio({
                   className={`h-4 w-4 ${accentInput}`}
                 />
               </div>
+
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-medium">Guide piano</div>
+                  <div className={`text-[11px] ${mutedText}`}>
+                    {micActive && !headphonesMode
+                      ? 'Use headphones to hear reference notes while the mic is listening.'
+                      : 'Plays reference notes in Keep time mode'}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={micActive && !headphonesMode}
+                  checked={audibleGuide}
+                  onChange={(e) => setGuideSoundOn(e.target.checked)}
+                  className={`h-4 w-4 ${accentInput}`}
+                />
+              </div>
+
               <div>
-                <div className="text-xs font-medium">Audio</div>
+                <div className="text-xs font-medium">Voice</div>
                 <div className="mt-2 grid grid-cols-3 gap-2">
                   {VOICE_OPTIONS.map((opt) => (
                     <button
@@ -1195,8 +1228,82 @@ export default function PracticeStudio({
                   className={`mt-2 w-full ${accentInput}`}
                 />
               </div>
-            </>}
-            {section === "connect" && <>
+
+              <div className={`space-y-2 border-t pt-3 ${hairlineBorder}`}>
+                <div className="flex items-center justify-between">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium">
+                    <Repeat className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
+                    <span>Measure loop</span>
+                  </label>
+                  <input
+                    type="checkbox"
+                    disabled={!score}
+                    checked={practiceState.loop.enabled}
+                    onChange={(e) =>
+                      dispatchPractice({
+                        type: 'setLoop',
+                        loop: { enabled: e.target.checked },
+                      })
+                    }
+                    className={`h-4 w-4 ${accentInput}`}
+                  />
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className={mutedText}>Bars</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={totalMeasures}
+                    disabled={!score}
+                    value={practiceState.loop.startMeasure}
+                    onChange={(e) =>
+                      dispatchPractice({
+                        type: 'setLoop',
+                        loop: { startMeasure: Number(e.target.value) || 1 },
+                      })
+                    }
+                    className={`h-9 w-16 rounded-[12px] border px-2 font-mono text-xs tabular-nums ${
+                      darkMode
+                        ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22] text-[#f3eaf0]'
+                        : 'border-[#2a1d22]/[0.08] bg-[#fffdfb] text-[#2a1d22]'
+                    }`}
+                  />
+                  <span className={mutedText}>to</span>
+                  <input
+                    type="number"
+                    min={practiceState.loop.startMeasure}
+                    max={totalMeasures}
+                    disabled={!score}
+                    value={practiceState.loop.endMeasure}
+                    onChange={(e) =>
+                      dispatchPractice({
+                        type: 'setLoop',
+                        loop: { endMeasure: Number(e.target.value) || totalMeasures },
+                      })
+                    }
+                    className={`h-9 w-16 rounded-[12px] border px-2 font-mono text-xs tabular-nums ${
+                      darkMode
+                        ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22] text-[#f3eaf0]'
+                        : 'border-[#2a1d22]/[0.08] bg-[#fffdfb] text-[#2a1d22]'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              <div className={`border-t pt-3 ${hairlineBorder}`}>
+                <button
+                  type="button"
+                  disabled={!score}
+                  onClick={() => score && onExportPdf(score)}
+                  className={`inline-flex h-10 w-full items-center justify-center gap-2 rounded-[12px] border px-3 text-xs font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 ${controlBtn}`}
+                >
+                  <FileDown className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
+                  <span>Export sheet music PDF</span>
+                </button>
+              </div>
+            </div>
+
+            <div className={`space-y-4 ${drawerCard}`}>
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -1225,15 +1332,25 @@ export default function PracticeStudio({
                   </button>
                 </div>
                 {globalThis.__maestroNativeMidi && (
-                  <button type="button" className={`h-9 rounded-[12px] border px-3 text-xs font-medium ${controlBtn}`}
-                    onClick={() => onConnectMidi(true)}>Pair Bluetooth MIDI</button>
+                  <button
+                    type="button"
+                    className={`h-9 rounded-[12px] border px-3 text-xs font-medium ${controlBtn}`}
+                    onClick={() => onConnectMidi(true)}
+                  >
+                    Pair Bluetooth MIDI
+                  </button>
                 )}
-                {midiDevices.length > 0 && <p className={`text-xs ${mutedText}`}>
-                  {lastMidiNote === null ? 'Play a piano key to test MIDI input.' : `Received MIDI note · ${midiToPitchName(lastMidiNote)}`}
-                </p>}
+                {midiDevices.length > 0 && (
+                  <p className={`text-xs ${mutedText}`}>
+                    {lastMidiNote === null
+                      ? 'Play a piano key to test MIDI input.'
+                      : `Received MIDI note · ${midiToPitchName(lastMidiNote)}`}
+                  </p>
+                )}
                 {midiDevices.length === 0 ? (
                   <p className={`text-[11px] leading-snug ${mutedText}`}>
-                    {midiController.getScanMessage() || 'Connect the piano’s USB MIDI port to your phone, then tap Scan USB.'}
+                    {midiController.getScanMessage() ||
+                      'Connect the piano’s USB MIDI port to your phone, then tap Scan USB.'}
                   </p>
                 ) : null}
               </div>
@@ -1326,136 +1443,7 @@ export default function PracticeStudio({
                   </p>
                 ) : null}
               </div>
-            </>}
-            {section === "music" && <>
-              <button type="button" className={`rounded-xl border px-3 py-2 text-sm font-bold ${controlBtn}`} onClick={onGoToLibrary}>Open library and uploads</button>
-              <div>
-                <div className="mb-1.5 text-xs font-medium">View</div>
-                <div className={`inline-flex items-center rounded-[12px] p-1 ${segmentedTrack}`}>
-                  {LAYOUT_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setViewLayout(opt.id)}
-                      className={`h-8 rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 ${
-                        viewLayout === opt.id ? segmentedActive : segmentedInactive
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {(sessionScores.length > 0 || unopenedSaved.length > 0) && (
-                <div>
-                  <div className="mb-1.5 text-xs font-medium">Switch score</div>
-                  <select
-                    aria-label="Open score"
-                    value={selectValue}
-                    disabled={scoreBusy}
-                    onChange={(e) => handleScoreDropdown(e.target.value)}
-                    className={`h-10 w-full truncate rounded-[12px] border px-3 text-xs font-medium focus:outline-none ${
-                      darkMode
-                        ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22] text-[#f3eaf0]'
-                        : 'border-[#2a1d22]/[0.08] bg-[#fffdfb] text-[#2a1d22]'
-                    }`}
-                  >
-                    {!score || score.id.startsWith('toddler:') ? (
-                      <option value="">Choose uploaded or saved score</option>
-                    ) : null}
-                    {sessionScores.length > 0 ? (
-                      <optgroup label="Opened">
-                        {sessionScores.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.title}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ) : null}
-                    {unopenedSaved.length > 0 ? (
-                      <optgroup label="Saved library">
-                        {unopenedSaved.map((row) => (
-                          <option key={row.scoreId} value={`saved:${row.scoreId}`}>
-                            {row.title}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ) : null}
-                  </select>
-                </div>
-              )}
-              <div className={`space-y-2 border-t pt-3 ${hairlineBorder}`}>
-                <div className="flex items-center justify-between">
-                  <label className="inline-flex items-center gap-2 text-xs font-medium">
-                    <Repeat className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
-                    <span>Measure loop</span>
-                  </label>
-                  <input
-                    type="checkbox"
-                    disabled={!score}
-                    checked={practiceState.loop.enabled}
-                    onChange={(e) =>
-                      dispatchPractice({
-                        type: 'setLoop',
-                        loop: { enabled: e.target.checked },
-                      })
-                    }
-                    className={`h-4 w-4 ${accentInput}`}
-                  />
-                </div>
-                <div className="flex items-center gap-2 text-xs">
-                  <span className={mutedText}>Bars</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={totalMeasures}
-                    disabled={!score}
-                    value={practiceState.loop.startMeasure}
-                    onChange={(e) =>
-                      dispatchPractice({
-                        type: 'setLoop',
-                        loop: { startMeasure: Number(e.target.value) || 1 },
-                      })
-                    }
-                    className={`h-9 w-16 rounded-[12px] border px-2 font-mono text-xs tabular-nums ${
-                      darkMode
-                        ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22] text-[#f3eaf0]'
-                        : 'border-[#2a1d22]/[0.08] bg-[#fffdfb] text-[#2a1d22]'
-                    }`}
-                  />
-                  <span className={mutedText}>to</span>
-                  <input
-                    type="number"
-                    min={practiceState.loop.startMeasure}
-                    max={totalMeasures}
-                    disabled={!score}
-                    value={practiceState.loop.endMeasure}
-                    onChange={(e) =>
-                      dispatchPractice({
-                        type: 'setLoop',
-                        loop: { endMeasure: Number(e.target.value) || totalMeasures },
-                      })
-                    }
-                    className={`h-9 w-16 rounded-[12px] border px-2 font-mono text-xs tabular-nums ${
-                      darkMode
-                        ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22] text-[#f3eaf0]'
-                        : 'border-[#2a1d22]/[0.08] bg-[#fffdfb] text-[#2a1d22]'
-                    }`}
-                  />
-                </div>
-              </div>
-              <div className={`border-t pt-3 ${hairlineBorder}`}>
-                <button
-                  type="button"
-                  disabled={!score}
-                  onClick={() => score && onExportPdf(score)}
-                  className={`inline-flex h-10 w-full items-center justify-center gap-2 rounded-[12px] border px-3 text-xs font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 ${controlBtn}`}
-                >
-                  <FileDown className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
-                  <span>Export sheet music PDF</span>
-                </button>
-              </div>
-            </>}
+            </div>
           </div>
         </section>
       ) : viewActive ? (
@@ -1552,9 +1540,29 @@ export default function PracticeStudio({
                     onClick={() => handleModeChange('tempo')}
                     className={`inline-flex h-8 items-center gap-1.5 rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-150 ${segmentedActive}`}
                   >
-                    <span>Tempo</span>
+                    <span>Keep time</span>
                   </button>
                 ) : null}
+              </div>
+
+              <div
+                role="group"
+                aria-label="View layout"
+                className={`inline-flex items-center rounded-[12px] p-1 ${segmentedTrack}`}
+              >
+                {LAYOUT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setViewLayout(opt.id)}
+                    aria-pressed={viewLayout === opt.id}
+                    className={`inline-flex h-8 items-center rounded-[8px] px-2.5 text-[13px] font-medium transition-colors duration-150 ${
+                      viewLayout === opt.id ? segmentedActive : segmentedInactive
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
 
               {score && songWiderThanKeys ? (
@@ -1566,7 +1574,7 @@ export default function PracticeStudio({
                   <Maximize2 className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
                   <span>Fit song</span>
                 </button>
-              ) : score && isNarrowSongFit ? (
+              ) : showBiggerKeys ? (
                 <button
                   type="button"
                   onClick={() => handleManualRangeModeChange('compact')}
@@ -1610,7 +1618,33 @@ export default function PracticeStudio({
                 </div>
               </div>
 
-              <progress className={`h-2 w-24 ${accentInput}`} aria-label="Song progress" max={1} value={kidPrompt.progressRatio} />
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5" aria-label="Song progress">
+                {seedWindow.map((chord) => {
+                  const hitNote = chord.notes.find(
+                    (n) => practiceState.grades[n.id]?.status === 'hit',
+                  );
+                  if (hitNote) {
+                    return (
+                      <ChromaFlower
+                        key={chord.index}
+                        color={getKeyStickerColor(hitNote.pitch).bg}
+                        size={10}
+                        className="shrink-0"
+                      />
+                    );
+                  }
+                  return (
+                    <span
+                      key={chord.index}
+                      className={`h-[10px] w-[10px] shrink-0 rounded-full border ${
+                        darkMode
+                          ? 'border-[#f3eaf0]/20 bg-[#2a2430]'
+                          : 'border-[#2a1d22]/15 bg-[#f6ebe6]'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
             </div>
           ) : null}
 

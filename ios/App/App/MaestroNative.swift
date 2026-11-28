@@ -14,11 +14,19 @@ enum MaestroAudioSession {
         if !force, appliedRecording == recording { return }
         let session = AVAudioSession.sharedInstance()
         if recording {
-            try session.setCategory(
-                .playAndRecord,
-                mode: .default,
-                options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]
-            )
+            do {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .measurement,
+                    options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]
+                )
+            } catch {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .default,
+                    options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]
+                )
+            }
         } else {
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         }
@@ -171,7 +179,7 @@ final class NativeMicEngine {
         }
         guard rollingBuffer.count >= 2048 else { return }
         let now = CACurrentMediaTime()
-        guard now - lastEmitTime >= 0.032 else { return }
+        guard now - lastEmitTime >= 0.020 else { return }
         lastEmitTime = now
         let (rms, freq, clarity) = analyzePitchYinSwift(samples: rollingBuffer, sampleRate: sampleRate)
         DispatchQueue.main.async { [weak self] in
@@ -200,8 +208,8 @@ private func analyzePitchYinSwift(samples: [Float], sampleRate: Double) -> (Doub
     let minFreq = 27.0
     let maxFreq = 4250.0
     let rmsGate = 0.0015
-    let threshold = 0.18
-    let fallback = 0.28
+    let threshold = 0.20
+    let fallback = 0.36
 
     let count = samples.count
     guard count > 0, sampleRate > 0 else { return (0, 0, 0) }
@@ -224,12 +232,13 @@ private func analyzePitchYinSwift(samples: [Float], sampleRate: Double) -> (Doub
     let windowSize = min(count / 2, count - maxLag)
     guard windowSize > 0 else { return (rms, 0, 0) }
 
+    let base = count - windowSize
     var diff = [Double](repeating: 0, count: maxLag + 1)
     for tau in 1...maxLag {
         var sum = 0.0
         var j = 0
         while j < windowSize {
-            let delta = Double(samples[j]) - Double(samples[j + tau])
+            let delta = Double(samples[base + j]) - Double(samples[base + j - tau])
             sum += delta * delta
             j += 2
         }

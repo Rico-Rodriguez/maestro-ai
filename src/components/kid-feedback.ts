@@ -61,10 +61,6 @@ export function deriveKidPrompt(
     };
   }
 
-  if (state.mode === 'wait' && nextNote && state.grades[nextNote.id]?.status === 'hit') {
-    return { mood: 'happy', headline: `Hold ${nextNote.pitchName}`, targetNote, cheerBadge: null, starsEarned, progressRatio };
-  }
-
   if (state.lastFeedback.status === 'miss') {
     return {
       mood: 'encouraging',

@@ -7,10 +7,10 @@ import {
   type PitchOnsetTracker,
 } from './yin';
 
-const FRAME_INTERVAL_MS = 33;
-const RELEASE_GRACE_MS = 160;
-const MAX_CENTS_FOR_NOTE = 45;
-const MIN_CLARITY_FOR_NOTE = 0.72;
+const FRAME_INTERVAL_MS = 20;
+const RELEASE_GRACE_MS = 220;
+const MAX_CENTS_FOR_NOTE = 48;
+const MIN_CLARITY_FOR_NOTE = 0.62;
 
 function toPitchReading(freq: number, clarity: number): MicPitchReading | null {
   const note = frequencyToNote(freq);

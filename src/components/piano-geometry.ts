@@ -185,6 +185,7 @@ export function autoOctaveShiftForPitches(
   let minP = Infinity;
   let maxP = -Infinity;
   let validCount = 0;
+  let allInCurrentRange = true;
 
   const currentRange = computePianoRange(mode, undefined, undefined, currentShift);
 
@@ -192,14 +193,14 @@ export function autoOctaveShiftForPitches(
     const p = pitches[i];
     if (!Number.isFinite(p)) continue;
     validCount += 1;
-    if (p >= currentRange.minMidi && p <= currentRange.maxMidi) {
-      return currentShift;
+    if (p < currentRange.minMidi || p > currentRange.maxMidi) {
+      allInCurrentRange = false;
     }
     if (p < minP) minP = p;
     if (p > maxP) maxP = p;
   }
 
-  if (validCount === 0) return currentShift;
+  if (validCount === 0 || allInCurrentRange) return currentShift;
 
   const center = (minP + maxP) / 2;
   let bestShift = currentShift;
@@ -253,7 +254,7 @@ export function chooseSmartRangeMode(params: {
   mode: 'wait' | 'tempo' | 'listen';
   hasExternalInput: boolean;
 }): PianoRangeMode {
-  const { minPitch, maxPitch, viewportWidth, mode, hasExternalInput } = params;
+  const { minPitch, maxPitch, viewportWidth } = params;
   if (
     typeof minPitch !== 'number' ||
     typeof maxPitch !== 'number' ||
@@ -263,10 +264,8 @@ export function chooseSmartRangeMode(params: {
   ) {
     return 'kid';
   }
-  if (viewportWidth >= 700) return 'auto';
-  if (hasExternalInput) return 'auto';
-  if (mode === 'listen') return 'auto';
-  if (maxPitch - minPitch <= 24) return 'compact';
+  const span = Math.max(0, maxPitch - minPitch);
+  if (viewportWidth >= 700 && span <= 36) return 'auto';
   return 'compact';
 }
 
