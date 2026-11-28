@@ -88,6 +88,7 @@ export default function App() {
 
   const noteHandlerRef = useRef<((event: NoteInput) => void) | null>(null);
   const micGateRef = useRef<(() => boolean) | null>(null);
+  const micStarting = useRef(false);
   const kidsNoteHandler = useRef<Parameters<RegisterInput>[0]>(null);
   const kidsMicGate = useRef<Parameters<RegisterInput>[1]>(null);
 
@@ -215,9 +216,9 @@ export default function App() {
     }
   }, [openScoreInPractice]);
 
-  const handleConnectMidi = useCallback(async () => {
+  const handleConnectMidi = useCallback(async (presentBluetooth = false) => {
     setMidiNotice(null);
-    const state = await midiController.connect({ interactive: true });
+    const state = await midiController.connect({ interactive: true, presentBluetooth });
     if (midiController.getDevices().length > 0) {
       setMidiNotice(null);
       return;
@@ -229,17 +230,16 @@ export default function App() {
           : 'Web MIDI is not supported in this browser. Use Chrome, Edge, or the iOS app.',
       );
     } else if (state === 'denied') {
-      setMidiNotice('MIDI permission denied. Check browser or Bluetooth settings.');
-    } else if (state === 'ready') {
+      setMidiNotice('MIDI permission denied. Check MIDI access in device or browser settings.');
+    } else if (state === 'ready' && !presentBluetooth) {
       setMidiNotice(
-        globalThis.__maestroNativeMidi
-          ? 'No MIDI keyboard detected yet. Plug in a USB-MIDI adapter or pair one in Bluetooth MIDI.'
-          : 'MIDI ready, but no keyboard detected. Plug in a USB-MIDI keyboard and try again.',
+        'No USB MIDI input found. Connect the piano’s USB MIDI port with a data cable, then tap Scan USB again.',
       );
     }
   }, [midiController]);
 
   const handleToggleMic = useCallback(async () => {
+    if (micStarting.current) return;
     if (micActive) {
       micController.stop();
       void pianoEngine.setRecordingSession(false);
@@ -252,12 +252,12 @@ export default function App() {
 
     setMicError(null);
     setMicLevel(0);
-    if (!globalThis.__maestroNativeMic) {
-      await pianoEngine.unlockFromGesture();
-      await pianoEngine.setRecordingSession(true);
-    }
-
+    micStarting.current = true;
     try {
+      if (!globalThis.__maestroNativeMic) {
+        await pianoEngine.unlockFromGesture();
+        await pianoEngine.setRecordingSession(true);
+      }
       await micController.start({
         audioContext: pianoEngine.getContext() ?? undefined,
         onLevel: setMicLevel,
@@ -283,8 +283,10 @@ export default function App() {
       } else if (name === 'NotFoundError') {
         setMicError('No microphone found on this device');
       } else {
-        setMicError('Could not start microphone input');
+        setMicError(err instanceof Error ? err.message : 'Could not start microphone input');
       }
+    } finally {
+      micStarting.current = false;
     }
   }, [micActive, micController]);
 
@@ -351,7 +353,7 @@ export default function App() {
               midiController={midiController}
               midiState={midiState}
               midiDevices={midiDevices}
-              onConnectMidi={() => void handleConnectMidi()}
+              onConnectMidi={handleConnectMidi}
               micActive={micActive}
               micPitch={micPitch}
               micLevel={micLevel}

@@ -196,7 +196,7 @@ export class PianoAudioEngine {
       return false;
     }
 
-    this.kickHtmlSilence();
+    if (!this.recording) this.kickHtmlSilence();
     this.kickSilentBuffer(ctx);
 
     try {
@@ -810,6 +810,10 @@ export class PianoAudioEngine {
   }
 
   private async applyAudioSession(): Promise<void> {
+    if (globalThis.__maestroPrimeAudioSession) {
+      await globalThis.__maestroPrimeAudioSession(this.recording).catch(() => {});
+      return;
+    }
     if (typeof navigator !== 'undefined') {
       const nav = navigator as NavigatorWithAudioSession;
       if (nav.audioSession) {
@@ -820,7 +824,6 @@ export class PianoAudioEngine {
         }
       }
     }
-    await globalThis.__maestroPrimeAudioSession?.(this.recording)?.catch?.(() => {});
   }
 
   private kickHtmlSilence(): void {

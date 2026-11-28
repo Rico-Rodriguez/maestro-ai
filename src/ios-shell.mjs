@@ -127,10 +127,7 @@ async function installMidiPolyfill() {
     }
   });
   navigator.requestMIDIAccess = function requestMIDIAccess(options) {
-    const presentBluetooth =
-      typeof options?.presentBluetooth === 'boolean'
-        ? options.presentBluetooth
-        : Boolean(navigator.userActivation && navigator.userActivation.isActive);
+    const presentBluetooth = options?.presentBluetooth === true;
     return MaestroMidi.requestAccess({ presentBluetooth }).then((result) => {
       syncMidiInputs(inputs, result && result.inputs);
       if (!access) {
@@ -154,18 +151,29 @@ export async function installNativeShell() {
   });
   globalThis.__maestroNativeMic = {
     async start(onFrame) {
+      let receivedFrame;
+      const firstFrame = new Promise((resolve) => { receivedFrame = resolve; });
       const handle = await MaestroAudio.addListener('pitch', (data) => {
+        receivedFrame();
         onFrame({
           rms: Number(data?.rms ?? 0),
           freq: Number(data?.freq ?? 0),
           clarity: Number(data?.clarity ?? 0),
         });
       });
+      let timer;
       try {
         await MaestroAudio.startMic();
+        // Silent PCM also emits frames. Wait until the capture tap is actually delivering audio.
+        await Promise.race([firstFrame, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Microphone capture did not start')), 3000);
+        })]);
       } catch (err) {
         await handle.remove().catch(() => {});
+        await MaestroAudio.stopMic().catch(() => {});
         throw err;
+      } finally {
+        clearTimeout(timer);
       }
       return async () => {
         try {

@@ -32,7 +32,7 @@ export function detectPitchYin(
   const minFreq = options?.minFreq ?? 27;
   const maxFreq = options?.maxFreq ?? 4250;
   const threshold = options?.threshold ?? 0.18;
-  const rmsGate = options?.rmsGate ?? 0.005;
+  const rmsGate = options?.rmsGate ?? 0.0015;
 
   const rms = computeRms(buffer);
   if (!Number.isFinite(rms) || rms < rmsGate) return null;

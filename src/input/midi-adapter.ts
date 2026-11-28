@@ -67,7 +67,7 @@ export class MidiInputController {
     }
   }
 
-  async connect(options?: { interactive?: boolean }): Promise<MidiAccessState> {
+  async connect(options?: { interactive?: boolean; presentBluetooth?: boolean }): Promise<MidiAccessState> {
     if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
       this.setState('unsupported', []);
       return 'unsupported';
@@ -88,7 +88,7 @@ export class MidiInputController {
 
     const callEpoch = this.epoch;
     const midiOptions = (
-      isNativeMidi ? { sysex: false, presentBluetooth: interactive } : { sysex: false }
+      isNativeMidi ? { sysex: false, presentBluetooth: options?.presentBluetooth === true } : { sysex: false }
     ) as MIDIOptions;
     const pending = navigator
       .requestMIDIAccess(midiOptions)
