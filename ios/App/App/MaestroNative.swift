@@ -282,8 +282,9 @@ private final class NativePianoAnalyzer {
         fftSetupSpectral = vDSP_create_fftsetup(spectralLog2N, FFTRadix(kFFTRadix2))
         fftSetupAutocorr = vDSP_create_fftsetup(autocorrLog2N, FFTRadix(kFFTRadix2))
 
+        let baseMidi = minSpectralMidi
         midiFreqs = (0..<midiCount).map { idx in
-            440.0 * pow(2.0, Double(minSpectralMidi + idx - 69) / 12.0)
+            440.0 * pow(2.0, Double(baseMidi + idx - 69) / 12.0)
         }
         let denom = Double(spectralN - 1)
         hannWindow = (0..<spectralN).map { i in
