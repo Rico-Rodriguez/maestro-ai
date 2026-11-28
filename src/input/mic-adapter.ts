@@ -126,15 +126,16 @@ export class MicInputController {
           permissionError.name = 'NotAllowedError';
           throw permissionError;
         }
-        throw err;
+        if (!isCurrent()) return;
+        if (!navigator.mediaDevices?.getUserMedia) throw err;
+        // A silent or unavailable native input tap can still have a working WebKit capture route.
       }
 
-      if (!isCurrent()) {
-        await nativeStop().catch(() => {});
+      if (nativeStop) {
+        if (!isCurrent()) await nativeStop().catch(() => {});
+        else this.nativeStop = nativeStop;
         return;
       }
-      this.nativeStop = nativeStop;
-      return;
     }
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {

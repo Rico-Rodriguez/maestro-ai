@@ -313,7 +313,9 @@ test('MidiInputController distinguishes auto-probe from interactive reconnect on
 
     const connectState = await controller.connect({ interactive: true });
     assert.equal(connectState, 'ready');
-    assert.deepEqual(calls[1], { sysex: false, presentBluetooth: true });
+    assert.deepEqual(calls[1], { sysex: false, presentBluetooth: false });
+    await controller.connect({ interactive: true, presentBluetooth: true });
+    assert.deepEqual(calls[2], { sysex: false, presentBluetooth: true });
 
     const input = inputs.get('kb-1');
     input.onmidimessage({ data: Uint8Array.from([0x90, 60, 100]) });

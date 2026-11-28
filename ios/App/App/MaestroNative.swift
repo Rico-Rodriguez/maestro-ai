@@ -33,6 +33,11 @@ enum MaestroAudioSession {
             } catch {}
         }
         try session.setActive(true)
+        // A piano can expose a silent USB audio input alongside its MIDI port.
+        if recording, session.currentRoute.inputs.contains(where: { $0.portType == .usbAudio }),
+           let microphone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+            try session.setPreferredInput(microphone)
+        }
         appliedRecording = recording
         isRecording = recording
     }
@@ -194,7 +199,7 @@ final class NativeMicEngine {
 private func analyzePitchYinSwift(samples: [Float], sampleRate: Double) -> (Double, Double, Double) {
     let minFreq = 27.0
     let maxFreq = 4250.0
-    let rmsGate = 0.005
+    let rmsGate = 0.0015
     let threshold = 0.18
     let fallback = 0.28
 
@@ -346,21 +351,23 @@ final class MidiEngine {
     private let queue = DispatchQueue(label: "com.rico.maestroai.midi")
     private var client = MIDIClientRef()
     private var port = MIDIPortRef()
-    private var started = false
     private var connected: [Int32: MIDIEndpointRef] = [:]
     var onInputs: (([[String: Any]]) -> Void)?
     var onMessage: (([String: Any]) -> Void)?
 
     func start() {
         queue.sync {
-            if !started {
-                started = true
-                MIDIClientCreateWithBlock("MaestroAI" as CFString, &client) { [weak self] _ in
+            if client == 0 {
+                let result = MIDIClientCreateWithBlock("MaestroAI" as CFString, &client) { [weak self] _ in
                     self?.refresh()
                 }
-                MIDIInputPortCreateWithBlock(client, "MaestroAIIn" as CFString, &port) { [weak self] packetList, refCon in
+                guard result == noErr else { return }
+            }
+            if port == 0 {
+                let result = MIDIInputPortCreateWithBlock(client, "MaestroAIIn" as CFString, &port) { [weak self] packetList, refCon in
                     self?.handle(packetList, refCon: refCon)
                 }
+                guard result == noErr else { return }
             }
             refreshLocked()
         }
@@ -373,11 +380,7 @@ final class MidiEngine {
     }
 
     func currentInputs() -> [[String: Any]] {
-        (0..<MIDIGetNumberOfSources()).compactMap { index in
-            let source = MIDIGetSource(index)
-            guard isOnline(source) else { return nil }
-            return describe(source)
-        }
+        queue.sync { connected.values.sorted().map(describe) }
     }
 
     private func isOnline(_ endpoint: MIDIEndpointRef) -> Bool {
@@ -394,16 +397,17 @@ final class MidiEngine {
             let source = MIDIGetSource(index)
             guard isOnline(source) else { continue }
             let unique = uniqueId(source)
-            live[unique] = source
-            if connected[unique] == nil {
-                MIDIPortConnectSource(port, source, UnsafeMutableRawPointer(bitPattern: Int(unique)))
+            if connected[unique] != source {
+                let result = MIDIPortConnectSource(port, source, UnsafeMutableRawPointer(bitPattern: Int(unique)))
+                guard result == noErr else { continue }
             }
+            live[unique] = source
         }
-        for (unique, source) in connected where live[unique] == nil {
+        for (unique, source) in connected where live[unique] != source {
             MIDIPortDisconnectSource(port, source)
         }
         connected = live
-        let inputs = currentInputs()
+        let inputs = connected.values.sorted().map(describe)
         DispatchQueue.main.async { [weak self] in
             self?.onInputs?(inputs)
         }

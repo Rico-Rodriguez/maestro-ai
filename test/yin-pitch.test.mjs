@@ -146,7 +146,7 @@ test('createPitchOnsetTracker triggers on pitch changes and RMS re-attacks witho
   });
 });
 
-test('detectPitchYin detects quiet acoustic harmonic piano signals (peak ~0.014, RMS ~0.008) within 25 cents', async () => {
+test('detectPitchYin detects quiet acoustic harmonic piano signals below the previous microphone threshold within 25 cents', async () => {
   const { computeRms, detectPitchYin } = await loadYinModule();
   const sampleRate = 48000;
   const bufferSize = 4096;
@@ -159,13 +159,13 @@ test('detectPitchYin detects quiet acoustic harmonic piano signals (peak ~0.014,
       const abs = Math.abs(raw[i]);
       if (abs > peak) peak = abs;
     }
-    const scale = 0.014 / peak;
+    const scale = 0.005 / peak;
     const quiet = new Float32Array(bufferSize);
     for (let i = 0; i < bufferSize; i += 1) {
       quiet[i] = raw[i] * scale;
     }
     const rms = computeRms(quiet);
-    assert.ok(rms >= 0.005 && rms <= 0.012, `expected quiet RMS ~0.008, got ${rms}`);
+    assert.ok(rms >= 0.0015 && rms < 0.005, `expected quiet RMS below 0.005, got ${rms}`);
     const res = detectPitchYin(quiet, sampleRate);
     assert.ok(res !== null, `expected pitch detection for MIDI ${midi}`);
     assert.ok(

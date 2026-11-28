@@ -47,7 +47,7 @@ export function useKidsGuide(voice: boolean, midiSound: boolean) {
     utterance.current = null;
   }, []);
   const gatesMic = useCallback(() =>
-    Boolean(utterance.current) || pianoEngine.isPlaybackSounding() || performance.now() < mutedUntil.current,
+    (Boolean(utterance.current) && window.speechSynthesis?.speaking === true) || pianoEngine.isPlaybackSounding() || performance.now() < mutedUntil.current,
   []);
   useEffect(() => {
     const quietWhenHidden = () => { if (document.hidden) stop(); };

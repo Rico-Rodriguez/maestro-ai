@@ -30,6 +30,7 @@ import { PlaybackScheduler } from '../audio/scheduler';
 import { attachKeyboardInput } from '../input/keyboard-adapter';
 import type { MidiInputController } from '../input/midi-adapter';
 import type { MicPitchReading, MidiAccessState, MidiDeviceInfo, NoteInput } from '../input/types';
+import { midiToPitchName } from '../music/pitch';
 import { bpmAtBeat } from '../music/midi-parser';
 import {
   findToddlerSongSpec,
@@ -88,7 +89,7 @@ export interface PracticeStudioProps {
   midiController: MidiInputController;
   midiState: MidiAccessState;
   midiDevices: MidiDeviceInfo[];
-  onConnectMidi: () => void;
+  onConnectMidi: (presentBluetooth?: boolean) => void;
   micActive: boolean;
   micPitch: MicPitchReading | null;
   micLevel?: number;
@@ -272,6 +273,15 @@ export default function PracticeStudio({
   const [metronomeOn, setMetronomeOn] = useState(false);
   const [guideSoundOn, setGuideSoundOn] = useState(true);
   const [section, setSection] = useState<StudioSection>('profile');
+  const [lastMidiNote, setLastMidiNote] = useState<number | null>(null);
+  useEffect(() => {
+    setLastMidiNote(null);
+    if (!showSettings || section !== 'connect' || !midiDevices.length) return;
+    return midiController.subscribe((event) => {
+      if (event.kind === 'on') setLastMidiNote(event.pitch);
+    });
+  }, [showSettings, section, midiController, midiDevices]);
+
   const [headphonesMode, setHeadphonesMode] = useState(false);
   const [voice, setVoice] = useState<InstrumentVoice>('grand-piano');
   const [volume, setVolume] = useState(0.85);
@@ -1203,19 +1213,22 @@ export default function PracticeStudio({
                   </div>
                   <button
                     type="button"
-                    onClick={onConnectMidi}
+                    onClick={() => onConnectMidi()}
                     className={`h-9 rounded-[12px] border px-3 text-xs font-medium transition-colors duration-150 ${controlBtn}`}
                   >
-                    {midiState === 'ready' && midiDevices.length === 0
-                      ? 'Scan'
-                      : midiState === 'ready'
-                        ? 'Refresh'
-                        : 'Connect'}
+                    Scan USB
                   </button>
                 </div>
+                {globalThis.__maestroNativeMidi && (
+                  <button type="button" className={`h-9 rounded-[12px] border px-3 text-xs font-medium ${controlBtn}`}
+                    onClick={() => onConnectMidi(true)}>Pair Bluetooth MIDI</button>
+                )}
+                {midiDevices.length > 0 && <p className={`text-xs ${mutedText}`}>
+                  {lastMidiNote === null ? 'Play a piano key to test MIDI input.' : `Received MIDI note · ${midiToPitchName(lastMidiNote)}`}
+                </p>}
                 {midiDevices.length === 0 ? (
                   <p className={`text-[11px] leading-snug ${mutedText}`}>
-                    Plug in USB-MIDI or tap Scan for Bluetooth MIDI
+                    Connect the piano’s USB MIDI port to your phone, then tap Scan USB.
                   </p>
                 ) : null}
               </div>
