@@ -670,7 +670,9 @@ export function GrandStaff({
             className={[
               'rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold transition',
               showNoteNames
-                ? 'border-amber-500/70 bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                ? paperMode
+                  ? 'border-amber-500/70 bg-amber-500/20 text-amber-600'
+                  : 'border-amber-500/70 bg-amber-500/20 text-amber-300'
                 : paperMode
                   ? 'border-stone-300 bg-white/70 text-stone-600 hover:bg-white'
                   : 'border-stone-700 bg-stone-800 text-stone-300 hover:bg-stone-700',

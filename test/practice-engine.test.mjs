@@ -214,20 +214,25 @@ test('listen mode ignores noteOn without adding misses or resetting streak', asy
   assert.equal(afterWrongPitch.stats.streak, 1);
 });
 
-test('a long wait-mode note slides while held and resumes after an early release', async () => {
+test('long notes in wait mode advance immediately on noteOn without a hold gate', async () => {
   const { createPracticeState, reducePractice } = await loadEngineModule();
-  const score = { ...makeTestScore(), events: [makeNote('held', 60, 'C4', 0, 1, 'R', 2)] };
-  let state = createPracticeState(score);
-  const apply = action => { state = reducePractice(state, action, score); };
-  const tick = pitches => apply({ type: 'tick', tempo: 60, dtSec: 0.5, heldPitches: new Set(pitches) });
-  apply({ type: 'noteOn', pitch: 60 });
-  tick([60]);
-  assert.equal(state.beat, 0.5);
-  tick([]);
-  assert.equal(state.beat, 0.5);
-  apply({ type: 'noteOn', pitch: 60 });
-  tick([60]); tick([60]); tick([60]);
+  const score = {
+    ...makeTestScore(),
+    totalBeats: 6,
+    events: [
+      makeNote('half', 60, 'C4', 0, 1, 'R', 2),
+      makeNote('whole', 64, 'E4', 2, 1, 'R', 4),
+    ],
+  };
+  let state = createPracticeState(score, { mode: 'wait' });
+  state = reducePractice(state, { type: 'noteOn', pitch: 60 }, score);
+  assert.equal(state.cursor, 1);
+  assert.equal(state.beat, 2);
+  assert.equal(state.finished, false);
+
+  state = reducePractice(state, { type: 'noteOn', pitch: 64 }, score);
   assert.equal(state.finished, true);
-  assert.equal(state.stats.hits, 1);
+  assert.equal(state.running, false);
+  assert.equal(state.stats.hits, 2);
   assert.equal(state.stats.wrongNotes, 0);
 });

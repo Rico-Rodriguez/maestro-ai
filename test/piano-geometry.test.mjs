@@ -137,6 +137,11 @@ test('autoOctaveShiftForPitches keeps current shift when covered and shifts towa
   // Keeps current shift when at least one expected pitch is already inside
   assert.equal(autoOctaveShiftForPitches([60, 79], 0, 'kid'), 0);
 
+  // Shifts when a 2-note chord has one note off-screen and another shift covers both
+  assert.equal(autoOctaveShiftForPitches([60, 67], -1, 'kid'), 0);
+  assert.equal(autoOctaveShiftForPitches([50, 72], 0, 'compact'), 0);
+  assert.equal(autoOctaveShiftForPitches([60, 81], 0, 'compact'), 1);
+
   // Out-of-range lower and higher targets shift cleanly in kid and compact modes
   assert.equal(autoOctaveShiftForPitches([53], 0, 'kid'), -1);
   assert.equal(autoOctaveShiftForPitches([79], 0, 'kid'), 1);
@@ -231,7 +236,7 @@ test('chooseSmartRangeMode adapts to score span, viewport width, input device, a
       mode: 'wait',
       hasExternalInput: false,
     }),
-    'auto',
+    'compact',
   );
   assert.equal(
     chooseSmartRangeMode({
@@ -241,7 +246,7 @@ test('chooseSmartRangeMode adapts to score span, viewport width, input device, a
       mode: 'wait',
       hasExternalInput: false,
     }),
-    'auto',
+    'compact',
   );
   assert.equal(
     chooseSmartRangeMode({
@@ -251,7 +256,7 @@ test('chooseSmartRangeMode adapts to score span, viewport width, input device, a
       mode: 'wait',
       hasExternalInput: true,
     }),
-    'auto',
+    'compact',
   );
   assert.equal(
     chooseSmartRangeMode({
@@ -261,7 +266,27 @@ test('chooseSmartRangeMode adapts to score span, viewport width, input device, a
       mode: 'listen',
       hasExternalInput: false,
     }),
+    'compact',
+  );
+  assert.equal(
+    chooseSmartRangeMode({
+      minPitch: 48,
+      maxPitch: 76,
+      viewportWidth: 844,
+      mode: 'wait',
+      hasExternalInput: false,
+    }),
     'auto',
+  );
+  assert.equal(
+    chooseSmartRangeMode({
+      minPitch: 48,
+      maxPitch: 76,
+      viewportWidth: 390,
+      mode: 'wait',
+      hasExternalInput: false,
+    }),
+    'compact',
   );
   assert.equal(
     chooseSmartRangeMode({

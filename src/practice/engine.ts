@@ -41,7 +41,7 @@ export type PracticeState = {
 };
 
 export type PracticeAction =
-  | { type: 'tick'; dtSec: number; tempo?: number; heldPitches?: ReadonlySet<number> }
+  | { type: 'tick'; dtSec: number; tempo?: number }
   | { type: 'noteOn'; pitch: number; timeMs?: number }
   | { type: 'seek'; beat: number }
   | { type: 'setRunning'; running: boolean }
@@ -231,7 +231,6 @@ function reduceTick(
   dtSec: number,
   tempoOverride: number | undefined,
   score: Score,
-  heldPitches?: ReadonlySet<number>,
 ): PracticeState {
   if (!state.running || state.finished) return state;
 
@@ -240,16 +239,6 @@ function reduceTick(
 
   if (state.mode === 'wait') {
     const activeChord = state.chords[state.cursor];
-    if (activeChord && isChordGraded(activeChord, state.grades)) {
-      const end = Math.min(activeChord.endBeat, state.chords[state.cursor + 1]?.onset ?? Infinity,
-        state.loop.enabled ? measureRangeBeats(state.loop, score).endBeat : Infinity);
-      if (state.beat >= end) return advanceWaitChord(state, score);
-      const holding = activeChord.notes.some(note =>
-        note.duration > 1 && note.onset + note.duration > state.beat && heldPitches?.has(note.pitch));
-      if (!holding) return state;
-      const beat = Math.min(end, state.beat + dtBeats);
-      return beat >= end ? advanceWaitChord(state, score) : { ...state, beat };
-    }
     if (activeChord) {
       if (state.beat >= activeChord.onset) return state;
       return {
@@ -370,7 +359,6 @@ function reduceNoteOn(state: PracticeState, pitch: number, score: Score): Practi
 
     const match = chord.notes.find((note) => note.pitch === pitch && state.grades[note.id] === undefined);
     if (!match) {
-      if (chord.notes.some(note => note.pitch === pitch && note.duration > 1 && state.grades[note.id])) return state;
       return recordWrongNote(state, chord.measure);
     }
 
@@ -397,9 +385,6 @@ function reduceNoteOn(state: PracticeState, pitch: number, score: Score): Practi
     }
 
     const graded = { ...state, grades: nextGrades, stats: nextStats, lastFeedback: feedback };
-    if (chord.notes.some(note => note.duration > 1)) {
-      return { ...graded, beat: Math.max(chord.onset, state.beat), running: true };
-    }
     return advanceWaitChord(graded, score);
   }
 
@@ -463,7 +448,7 @@ export function reducePractice(
 ): PracticeState {
   switch (action.type) {
     case 'tick':
-      return reduceTick(state, action.dtSec, action.tempo, score, action.heldPitches);
+      return reduceTick(state, action.dtSec, action.tempo, score);
 
     case 'noteOn':
       return reduceNoteOn(state, action.pitch, score);
@@ -570,9 +555,6 @@ export function formatNextChip(notes: readonly NoteEvent[], compact = false): st
 export function getExpectedNotes(state: PracticeState): NoteEvent[] {
   if (state.finished || state.cursor >= state.chords.length) return [];
   const chord = state.chords[state.cursor];
-  if (state.mode === 'wait' && isChordGraded(chord, state.grades)) {
-    return chord.notes.filter(note => note.duration > 1 && note.onset + note.duration > state.beat);
-  }
   return chord.notes.filter((note) => state.grades[note.id] === undefined);
 }
 
