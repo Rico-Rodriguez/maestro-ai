@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Library, Mic, MicOff, Music2, SlidersHorizontal, X } from 'lucide-react';
+import { Library, Mic, MicOff, Music2, SlidersHorizontal, X, Zap } from 'lucide-react';
 import { pianoEngine, type AudioEngineStatus } from './audio/piano-engine';
 import LibraryView, { type MuseScoreController } from './components/LibraryView';
+import NoteRushView from './components/NoteRushView';
 import PracticeStudio from './components/PracticeStudio';
 import { MicInputController } from './input/mic-adapter';
 import { MidiInputController } from './input/midi-adapter';
@@ -17,7 +18,7 @@ import type { Score } from './music/types';
 import { useMuseScorePaste } from './musescore-paste';
 import { renderScorePdf } from './score-pdf.mjs';
 
-type AppTab = 'practice' | 'library';
+type AppTab = 'practice' | 'library' | 'note-rush';
 
 function PianoMark() {
   return (
@@ -325,22 +326,22 @@ export default function App() {
             : 'border-[#2a1d22]/[0.08] bg-[#fbf5f1]/95'
         } backdrop-blur-sm`}
       >
-        <div className="mx-auto flex h-14 max-w-[1440px] flex-nowrap items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-[1440px] flex-nowrap items-center justify-between gap-1.5 px-3 sm:gap-3 sm:px-6">
           <button
             type="button"
             onClick={() => {
               setTab('library');
               setShowSettings(false);
             }}
-            className="flex shrink-0 items-center gap-2.5 text-left"
+            className="flex shrink-0 items-center gap-1.5 text-left sm:gap-2.5"
           >
             <PianoMark />
-            <span className="text-[17px] font-semibold leading-none tracking-[-0.01em]">
+            <span className="text-[15px] font-semibold leading-none tracking-[-0.01em] sm:text-[17px]">
               Maestro
             </span>
           </button>
 
-          <nav aria-label="Primary" className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <nav aria-label="Primary" className="flex shrink-0 items-center gap-1 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -348,7 +349,7 @@ export default function App() {
                 setShowSettings(false);
               }}
               aria-current={tab === 'library' ? 'page' : undefined}
-              className={`inline-flex h-10 items-center gap-1.5 rounded-[12px] border px-3 text-[13px] font-medium transition-colors duration-150 ${
+              className={`inline-flex h-10 items-center gap-1 rounded-[12px] border px-2 text-[12px] font-medium transition-colors duration-150 sm:gap-1.5 sm:px-3 sm:text-[13px] ${
                 tab === 'library' ? headerActiveClass : headerButtonClass
               }`}
             >
@@ -366,7 +367,7 @@ export default function App() {
                 setShowSettings(false);
               }}
               aria-current={tab === 'practice' && !showSettings ? 'page' : undefined}
-              className={`inline-flex h-10 items-center gap-1.5 rounded-[12px] border px-3 text-[13px] font-medium transition-colors duration-150 ${
+              className={`inline-flex h-10 items-center gap-1 rounded-[12px] border px-2 text-[12px] font-medium transition-colors duration-150 sm:gap-1.5 sm:px-3 sm:text-[13px] ${
                 tab === 'practice' && !showSettings ? headerActiveClass : headerButtonClass
               }`}
             >
@@ -381,10 +382,29 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => {
+                setTab('note-rush');
+                setShowSettings(false);
+              }}
+              aria-current={tab === 'note-rush' ? 'page' : undefined}
+              className={`inline-flex h-10 items-center gap-1 rounded-[12px] border px-2 text-[12px] font-medium transition-colors duration-150 sm:gap-1.5 sm:px-3 sm:text-[13px] ${
+                tab === 'note-rush' ? headerActiveClass : headerButtonClass
+              }`}
+            >
+              <Zap
+                className={`h-4 w-4 ${tab === 'note-rush' ? 'text-current' : mutedIconClass}`}
+                strokeWidth={1.5}
+              />
+              <span className="sm:hidden">Rush</span>
+              <span className="hidden sm:inline">Note Rush</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleToggleMic()}
               title={micActive ? 'Stop acoustic microphone' : 'Enable acoustic microphone'}
               aria-pressed={micActive}
-              className={`inline-flex h-10 items-center gap-2 rounded-[12px] border px-3 text-[13px] font-medium transition-colors duration-150 ${
+              className={`inline-flex h-10 items-center gap-1.5 rounded-[12px] border px-2 text-[12px] font-medium transition-colors duration-150 sm:gap-2 sm:px-3 sm:text-[13px] ${
                 micActive
                   ? darkMode
                     ? 'border-[#4cc38a]/40 bg-[#4cc38a]/10 text-[#4cc38a]'
@@ -437,7 +457,7 @@ export default function App() {
               }}
               title="Studio settings"
               aria-pressed={tab === 'practice' && showSettings}
-              className={`inline-flex h-10 items-center gap-2 rounded-[12px] border px-3 text-[13px] font-medium transition-colors duration-150 ${
+              className={`inline-flex h-10 items-center gap-1.5 rounded-[12px] border px-2 text-[12px] font-medium transition-colors duration-150 sm:gap-2 sm:px-3 sm:text-[13px] ${
                 showSettings && tab === 'practice'
                   ? darkMode
                     ? 'border-[#f06595]/60 bg-[#2a2430] text-[#f3eaf0]'
@@ -554,6 +574,26 @@ export default function App() {
             onLoadSample={handleLoadSample}
             sampleLoading={sampleLoading}
             sampleError={sampleError}
+          />
+        ) : null}
+
+        {tab === 'note-rush' ? (
+          <NoteRushView
+            darkMode={darkMode}
+            viewActive={tab === 'note-rush'}
+            midiController={midiController}
+            midiDevices={midiDevices}
+            muteLocalForMidi={muteLocalForMidi}
+            micActive={micActive}
+            micPitch={micPitch}
+            audioStatus={audioStatus}
+            registerNoteHandler={registerNoteHandler}
+            registerMicGate={registerMicGate}
+            onToggleMic={() => void handleToggleMic()}
+            onOpenSettings={() => {
+              setTab('practice');
+              setShowSettings(true);
+            }}
           />
         ) : null}
       </main>
