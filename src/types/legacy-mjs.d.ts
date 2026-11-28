@@ -8,6 +8,7 @@ declare global {
   }
 
   var __maestroPrimeAudioSession: ((recording: boolean) => Promise<void>) | undefined;
+  var __maestroRequestMIDIAccess: Navigator['requestMIDIAccess'] | undefined;
   var __maestroNativeMidi: boolean | undefined;
   var __maestroResumeAudio: (() => void) | undefined;
   var __maestroNativeMic:

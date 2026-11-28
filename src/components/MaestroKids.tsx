@@ -20,6 +20,7 @@ type Props = {
   update: (apply: (previous: KidsData) => KidsData) => void;
   register: RegisterInput;
   midiSound: boolean;
+  micActive: boolean;
   openStudio: () => void;
 };
 
@@ -53,7 +54,7 @@ function ParentGate({ onCancel, onUnlock }: { onCancel: () => void; onUnlock: ()
   </dialog>;
 }
 
-export default function MaestroKids({ data, update, register, openStudio, midiSound }: Props) {
+export default function MaestroKids({ data, update, register, openStudio, midiSound, micActive }: Props) {
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   const [gate, setGate] = useState(false);
   const [resume, setResume] = useState<'guided' | 'solo'>();
@@ -153,7 +154,7 @@ export default function MaestroKids({ data, update, register, openStudio, midiSo
             </div>
           </div>
         </>}
-        {screen.name === 'lesson' && <KidsSongLesson song={screen.song} mode={screen.mode} startingNote={screen.cursor}
+        {screen.name === 'lesson' && <KidsSongLesson micActive={micActive} song={screen.song} mode={screen.mode} startingNote={screen.cursor}
           settings={data.settings} stage={stage} guide={guide} register={register}
           back={() => go({ name: 'song', song: screen.song })}
           save={(cursor) => {

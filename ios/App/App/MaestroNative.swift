@@ -207,11 +207,12 @@ private func analyzePitchYinSwift(samples: [Float], sampleRate: Double) -> (Doub
     guard count > 0, sampleRate > 0 else { return (0, 0, 0) }
 
     var sumSq = 0.0
-    for i in 0..<count {
+    let envelopeLength = min(1024, count)
+    for i in (count - envelopeLength)..<count {
         let s = Double(samples[i])
         sumSq += s * s
     }
-    let rms = (sumSq / Double(count)).squareRoot()
+    let rms = (sumSq / Double(envelopeLength)).squareRoot()
     guard rms.isFinite, rms >= rmsGate else {
         return (rms.isFinite ? rms : 0, 0, 0)
     }
@@ -352,24 +353,30 @@ final class MidiEngine {
     private var client = MIDIClientRef()
     private var port = MIDIPortRef()
     private var connected: [Int32: MIDIEndpointRef] = [:]
-    var onInputs: (([[String: Any]]) -> Void)?
+    var onInputs: (([String: Any]) -> Void)?
     var onMessage: (([String: Any]) -> Void)?
 
-    func start() {
+    private var scanMessage = ""
+
+    func start() -> OSStatus {
         queue.sync {
             if client == 0 {
                 let result = MIDIClientCreateWithBlock("MaestroAI" as CFString, &client) { [weak self] _ in
                     self?.refresh()
                 }
-                guard result == noErr else { return }
+                guard result == noErr else { return result }
             }
             if port == 0 {
-                let result = MIDIInputPortCreateWithBlock(client, "MaestroAIIn" as CFString, &port) { [weak self] packetList, refCon in
-                    self?.handle(packetList, refCon: refCon)
+                let result = MaestroCreateMIDIInput(client, &port) { [weak self] source, status, first, second in
+                    let id = String(Int32(truncatingIfNeeded: Int(bitPattern: source)))
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onMessage?(["id": id, "data": [Int(status), Int(first), Int(second)]])
+                    }
                 }
-                guard result == noErr else { return }
+                guard result == noErr else { return result }
             }
             refreshLocked()
+            return noErr
         }
     }
 
@@ -379,8 +386,12 @@ final class MidiEngine {
         }
     }
 
-    func currentInputs() -> [[String: Any]] {
-        queue.sync { connected.values.sorted().map(describe) }
+    func scanResult() -> [String: Any] {
+        queue.sync { snapshot() }
+    }
+
+    private func snapshot() -> [String: Any] {
+        ["inputs": connected.values.sorted().map(describe), "scanMessage": scanMessage]
     }
 
     private func isOnline(_ endpoint: MIDIEndpointRef) -> Bool {
@@ -392,14 +403,31 @@ final class MidiEngine {
     private func refreshLocked() {
         guard port != 0 else { return }
         var live: [Int32: MIDIEndpointRef] = [:]
-        let count = MIDIGetNumberOfSources()
-        for index in 0..<count {
-            let source = MIDIGetSource(index)
-            guard isOnline(source) else { continue }
+        var sources = Set((0..<MIDIGetNumberOfSources()).map { MIDIGetSource($0) })
+        var devices: [String] = []
+        for i in 0..<MIDIGetNumberOfDevices() {
+            let device = MIDIGetDevice(i)
+            guard device != 0, isOnline(device) else { continue }
+            if let name = stringProperty(device, kMIDIPropertyName) { devices.append(name) }
+            for j in 0..<MIDIDeviceGetNumberOfEntities(device) {
+                let entity = MIDIDeviceGetEntity(device, j)
+                for k in 0..<MIDIEntityGetNumberOfSources(entity) {
+                    sources.insert(MIDIEntityGetSource(entity, k))
+                }
+            }
+        }
+        scanMessage = devices.isEmpty
+            ? "iOS sees no MIDI device. Unlock the iPhone, power on your piano and reconnect its USB TO HOST cable, then scan again."
+            : "iOS sees \(devices.joined(separator: ", ")), but it has no available MIDI input."
+        for source in sources where source != 0 && isOnline(source) {
             let unique = uniqueId(source)
             if connected[unique] != source {
                 let result = MIDIPortConnectSource(port, source, UnsafeMutableRawPointer(bitPattern: Int(unique)))
-                guard result == noErr else { continue }
+                guard result == noErr else {
+                    let name = stringProperty(source, kMIDIPropertyDisplayName) ?? "the piano"
+                    scanMessage = "iOS sees \(name), but could not open its MIDI input (\(result))."
+                    continue
+                }
             }
             live[unique] = source
         }
@@ -407,29 +435,9 @@ final class MidiEngine {
             MIDIPortDisconnectSource(port, source)
         }
         connected = live
-        let inputs = connected.values.sorted().map(describe)
+        let result = snapshot()
         DispatchQueue.main.async { [weak self] in
-            self?.onInputs?(inputs)
-        }
-    }
-
-    private func handle(_ packetList: UnsafePointer<MIDIPacketList>, refCon: UnsafeMutableRawPointer?) {
-        let sourceId = String(Int32(truncatingIfNeeded: Int(bitPattern: refCon)))
-        guard let dataOffset = MemoryLayout<MIDIPacket>.offset(of: \MIDIPacket.data) else { return }
-        for packetPtr in packetList.unsafeSequence() {
-            let length = Int(packetPtr.pointee.length)
-            guard length > 0 else { continue }
-            let dataPtr = UnsafeRawPointer(packetPtr).advanced(by: dataOffset)
-            let bytes = Array(UnsafeRawBufferPointer(start: dataPtr, count: length))
-            for message in splitMidi(bytes) {
-                let payload: [String: Any] = [
-                    "id": sourceId,
-                    "data": message.map { Int($0) }
-                ]
-                DispatchQueue.main.async { [weak self] in
-                    self?.onMessage?(payload)
-                }
-            }
+            self?.onInputs?(result)
         }
     }
 
@@ -464,86 +472,6 @@ final class MidiEngine {
     }
 }
 
-private func midiPayloadLength(for status: UInt8) -> Int {
-    switch status & 0xF0 {
-    case 0xC0, 0xD0:
-        return 1
-    default:
-        return 2
-    }
-}
-
-private func splitMidi(_ bytes: [UInt8]) -> [[UInt8]] {
-    var messages: [[UInt8]] = []
-    var runningStatus: UInt8 = 0
-    var index = 0
-    while index < bytes.count {
-        let byte = bytes[index]
-        if byte >= 0xF8 {
-            index += 1
-            continue
-        }
-        if byte >= 0xF0 {
-            runningStatus = 0
-            if byte == 0xF0 {
-                var end = index + 1
-                while end < bytes.count && bytes[end] != 0xF7 {
-                    end += 1
-                }
-                index = min(bytes.count, end + 1)
-                continue
-            }
-            let size = (byte == 0xF1 || byte == 0xF3) ? 2 : (byte == 0xF2 ? 3 : 1)
-            if index + size > bytes.count { break }
-            index += size
-            continue
-        }
-        if byte >= 0x80 {
-            runningStatus = byte
-            let payloadLength = midiPayloadLength(for: byte)
-            if index + 1 + payloadLength > bytes.count { break }
-            if payloadLength == 1 {
-                let d1 = bytes[index + 1]
-                if d1 < 0x80 {
-                    messages.append([byte, d1])
-                    index += 2
-                } else {
-                    index += 1
-                }
-            } else {
-                let d1 = bytes[index + 1]
-                let d2 = bytes[index + 2]
-                if d1 < 0x80 && d2 < 0x80 {
-                    messages.append([byte, d1, d2])
-                    index += 3
-                } else {
-                    index += 1
-                }
-            }
-            continue
-        }
-        if runningStatus == 0 {
-            index += 1
-            continue
-        }
-        let payloadLength = midiPayloadLength(for: runningStatus)
-        if payloadLength == 1 {
-            messages.append([runningStatus, byte])
-            index += 1
-        } else {
-            if index + 1 >= bytes.count { break }
-            let d2 = bytes[index + 1]
-            if d2 >= 0x80 {
-                index += 1
-                continue
-            }
-            messages.append([runningStatus, byte, d2])
-            index += 2
-        }
-    }
-    return messages
-}
-
 @objc(MaestroMidiPlugin)
 public class MaestroMidiPlugin: CAPPlugin, CAPBridgedPlugin, UIAdaptivePresentationControllerDelegate {
     public let identifier = "MaestroMidiPlugin"
@@ -556,8 +484,8 @@ public class MaestroMidiPlugin: CAPPlugin, CAPBridgedPlugin, UIAdaptivePresentat
 
     @objc override public func load() {
         super.load()
-        engine.onInputs = { [weak self] inputs in
-            self?.notifyListeners("state", data: ["inputs": inputs])
+        engine.onInputs = { [weak self] result in
+            self?.notifyListeners("state", data: result)
         }
         engine.onMessage = { [weak self] payload in
             self?.notifyListeners("message", data: payload)
@@ -566,8 +494,23 @@ public class MaestroMidiPlugin: CAPPlugin, CAPBridgedPlugin, UIAdaptivePresentat
 
     @objc func requestAccess(_ call: CAPPluginCall) {
         let presentBluetooth = call.getBool("presentBluetooth") ?? false
-        engine.start()
-        call.resolve(["inputs": engine.currentInputs()])
+        let status = engine.start()
+        guard status == noErr else {
+            call.resolve(["inputs": [], "scanMessage": "Core MIDI could not start (\(status)). Reopen Maestro and scan again."])
+            return
+        }
+        func finishScan(_ remaining: Int) {
+            let result = engine.scanResult()
+            if remaining > 0, (result["inputs"] as? [[String: Any]])?.isEmpty == true {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    self.engine.refresh()
+                    finishScan(remaining - 1)
+                }
+            } else {
+                call.resolve(result)
+            }
+        }
+        finishScan(call.getBool("rescan") == true && !presentBluetooth ? 5 : 0)
         if presentBluetooth {
             DispatchQueue.main.async { [weak self] in
                 self?.presentBluetoothPicker()

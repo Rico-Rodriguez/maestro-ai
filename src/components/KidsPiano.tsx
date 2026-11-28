@@ -10,12 +10,14 @@ type Props = {
   target?: number;
   flourish?: boolean;
   playing?: number;
+  accessibleHoldMs?: number;
+  hold?: { pitch: number; durationMs: number; until: number };
   held: ReadonlySet<number>;
   onInput: (event: NoteInput, pointer?: number) => void;
   bubbles?: boolean;
 };
 
-export default function KidsPiano({ notes, aids, target, flourish, playing, held, onInput, bubbles }: Props) {
+export default function KidsPiano({ notes, aids, target, flourish, playing, accessibleHoldMs, hold, held, onInput, bubbles }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const white = notes.filter((pitch) => !isBlackKey(pitch));
   const black = notes.filter(isBlackKey);
@@ -69,12 +71,25 @@ export default function KidsPiano({ notes, aids, target, flourish, playing, held
         onPointerUp={(event) => release(pitch, event.pointerId)}
         onPointerCancel={(event) => release(pitch, event.pointerId)}
         onLostPointerCapture={(event) => release(pitch, event.pointerId)}
+        onKeyDown={(event) => {
+          if (event.key !== ' ' && event.key !== 'Enter') return;
+          event.preventDefault();
+          if (!event.repeat) press(pitch);
+        }}
+        onKeyUp={(event) => {
+          if (event.key !== ' ' && event.key !== 'Enter') return;
+          event.preventDefault();
+          release(pitch);
+        }}
         onClick={(event) => {
           if (event.detail !== 0) return;
           press(pitch);
-          window.setTimeout(() => release(pitch), 160);
+          window.setTimeout(() => release(pitch), accessibleHoldMs ?? 160);
         }}
       >
+        {hold?.pitch === pitch && <span key={hold.until} className="kids-hold-trail" aria-hidden="true">
+          <i style={{ animationDuration: `${hold.durationMs}ms` }} />
+        </span>}
         {aids === 'shapes' && !sharp && <span className="kids-key-symbol" aria-hidden="true">{identity.symbol}</span>}
         {aids !== 'none' && (!sharp || aids === 'letters') && <span aria-hidden="true">{identity.letter}</span>}
       </button>

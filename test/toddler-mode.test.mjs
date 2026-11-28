@@ -146,6 +146,11 @@ test('deriveKidPrompt covers all mascot moods, avoids exclamation marks and hars
   let finishState = createPracticeState(DEFAULT_TODDLER_SCORE, { mode: 'wait' });
   for (const ev of DEFAULT_TODDLER_SCORE.events) {
     finishState = reducePractice(finishState, { type: 'noteOn', pitch: ev.pitch }, DEFAULT_TODDLER_SCORE);
+    if (ev.duration > 1) {
+      finishState = reducePractice(finishState, {
+        type: 'tick', dtSec: ev.durationSec + 0.001, heldPitches: new Set([ev.pitch]),
+      }, DEFAULT_TODDLER_SCORE);
+    }
   }
   const celebratingPrompt = deriveKidPrompt(finishState, getExpectedNotes(finishState));
   assert.equal(celebratingPrompt.mood, 'celebrating');

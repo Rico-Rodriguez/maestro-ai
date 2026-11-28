@@ -213,3 +213,21 @@ test('listen mode ignores noteOn without adding misses or resetting streak', asy
   assert.equal(afterWrongPitch.stats.wrongNotes, 0);
   assert.equal(afterWrongPitch.stats.streak, 1);
 });
+
+test('a long wait-mode note slides while held and resumes after an early release', async () => {
+  const { createPracticeState, reducePractice } = await loadEngineModule();
+  const score = { ...makeTestScore(), events: [makeNote('held', 60, 'C4', 0, 1, 'R', 2)] };
+  let state = createPracticeState(score);
+  const apply = action => { state = reducePractice(state, action, score); };
+  const tick = pitches => apply({ type: 'tick', tempo: 60, dtSec: 0.5, heldPitches: new Set(pitches) });
+  apply({ type: 'noteOn', pitch: 60 });
+  tick([60]);
+  assert.equal(state.beat, 0.5);
+  tick([]);
+  assert.equal(state.beat, 0.5);
+  apply({ type: 'noteOn', pitch: 60 });
+  tick([60]); tick([60]); tick([60]);
+  assert.equal(state.finished, true);
+  assert.equal(state.stats.hits, 1);
+  assert.equal(state.stats.wrongNotes, 0);
+});

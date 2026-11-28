@@ -174,3 +174,11 @@ test('detectPitchYin detects quiet acoustic harmonic piano signals below the pre
     );
   }
 });
+
+test('a quiet repeat after decay counts once even below 0.012 RMS', async () => {
+  const { createPitchOnsetTracker } = await loadYinModule();
+  const tracker = createPitchOnsetTracker();
+  const levels = [0.006, 0.006, 0.004, 0.002, 0.0022, 0.005, 0.0051, 0.004];
+  const attacks = levels.map((rms, i) => tracker.process({ midi: 60, rms }, i * 40).triggerMidi);
+  assert.deepEqual(attacks, [null, 60, null, null, null, 60, null, null]);
+});

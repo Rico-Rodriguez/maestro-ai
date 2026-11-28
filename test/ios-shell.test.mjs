@@ -313,7 +313,7 @@ test('MidiInputController distinguishes auto-probe from interactive reconnect on
 
     const connectState = await controller.connect({ interactive: true });
     assert.equal(connectState, 'ready');
-    assert.deepEqual(calls[1], { sysex: false, presentBluetooth: false });
+    assert.deepEqual(calls[1], { sysex: false, presentBluetooth: false, rescan: true });
     await controller.connect({ interactive: true, presentBluetooth: true });
     assert.deepEqual(calls[2], { sysex: false, presentBluetooth: true });
 
@@ -324,6 +324,12 @@ test('MidiInputController distinguishes auto-probe from interactive reconnect on
     assert.equal(received[0].pitch, 60);
     assert.equal(received[0].source, 'midi');
 
+    for (let channel = 0; channel < 16; channel++) {
+      input.onmidimessage({ data: Uint8Array.from([0x90 | channel, 61, 72]) });
+      input.onmidimessage({ data: Uint8Array.from([0x90 | channel, 61, 0]) });
+      assert.deepEqual(received.slice(-2).map(note => note.kind), ['on', 'off']);
+      assert.equal(received.length, 3 + channel * 2);
+    }
     controller.dispose();
   } finally {
     globalThis.__maestroNativeMidi = prevNativeMidi;
@@ -378,6 +384,13 @@ test('MicInputController uses __maestroNativeMic for level, pitch, note onset, a
     assert.equal(notes[0].pitch, 69);
     assert.equal(notes[0].source, 'mic');
 
+    for (let i = 0; i < 5; i++) {
+      await new Promise(resolve => setTimeout(resolve, 75));
+      emitFrame({ rms: 0.04, freq: 440, clarity: 0.96 });
+    }
+    assert.deepEqual(notes.map(n => n.kind), ['on']);
+    await new Promise(resolve => setTimeout(resolve, 220));
+    assert.deepEqual(notes.map(n => n.kind), ['on', 'off']);
     controller.stop();
     assert.equal(controller.isActive(), false);
     assert.equal(stopCalled, 1);
@@ -391,8 +404,8 @@ test('MaestroNative.swift and Main.storyboard wire native mic, CoreMIDI, and bri
   const swift = fs.readFileSync(path.join(root, 'ios', 'App', 'App', 'MaestroNative.swift'), 'utf8');
   assert.ok(swift.includes('startMic'));
   assert.ok(swift.includes('stopMic'));
-  assert.ok(swift.includes('unsafeSequence'));
-  assert.ok(swift.includes('runningStatus'));
+  assert.ok(swift.includes('MaestroCreateMIDIInput'));
+  assert.ok(swift.includes('MIDIEntityGetSource'));
 
   const storyboard = fs.readFileSync(
     path.join(root, 'ios', 'App', 'App', 'Base.lproj', 'Main.storyboard'),

@@ -366,3 +366,29 @@
 @media (prefers-reduced-motion: reduce) {
   .maestro-kids *, .maestro-kids *::before, .maestro-kids *::after { animation-duration: 0s !important; transition-duration: 0s !important; }
 }
+
+.kids-hold-trail {
+  position: absolute;
+  top: 8%;
+  bottom: 36%;
+  left: calc(50% - 5px);
+  width: 10px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: rgb(20 32 67 / 18%);
+  pointer-events: none;
+}
+.kids-hold-trail i {
+  display: block;
+  height: 100%;
+  background: currentColor;
+  transform-origin: bottom;
+  animation: kids-hold-fill linear both;
+}
+@keyframes kids-hold-fill {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kids-hold-trail i { animation-timing-function: steps(4, end); }
+}

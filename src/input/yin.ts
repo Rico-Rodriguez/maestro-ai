@@ -120,7 +120,7 @@ const CONFIRM_FRAMES = 2;
 const SILENCE_RELEASE_MS = 100;
 const REATTACK_MIN_INTERVAL_MS = 140;
 const REATTACK_RMS_RATIO = 1.75;
-const REATTACK_MIN_RMS = 0.012;
+const REATTACK_MIN_RISE = 0.0015;
 
 export function createPitchOnsetTracker(): PitchOnsetTracker {
   let activeMidi: number | null = null;
@@ -155,7 +155,7 @@ export function createPitchOnsetTracker(): PitchOnsetTracker {
         }
         if (
           timeMs - lastTriggerTimeMs >= REATTACK_MIN_INTERVAL_MS &&
-          reading.rms >= REATTACK_MIN_RMS &&
+          reading.rms - minRmsSinceTrigger >= REATTACK_MIN_RISE &&
           reading.rms >= minRmsSinceTrigger * REATTACK_RMS_RATIO
         ) {
           lastTriggerTimeMs = timeMs;

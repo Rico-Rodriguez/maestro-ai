@@ -102,7 +102,6 @@ function syncMidiInputs(inputs, list) {
 }
 
 async function installMidiPolyfill() {
-  if (typeof navigator.requestMIDIAccess === 'function') return;
   globalThis.__maestroNativeMidi = true;
   const inputs = new Map();
   let access = null;
@@ -122,13 +121,14 @@ async function installMidiPolyfill() {
   });
   await MaestroMidi.addListener('state', (event) => {
     syncMidiInputs(inputs, event && event.inputs);
+    if (access) access.scanMessage = event?.scanMessage;
     if (access && typeof access.onstatechange === 'function') {
       access.onstatechange({ target: access });
     }
   });
-  navigator.requestMIDIAccess = function requestMIDIAccess(options) {
+  globalThis.__maestroRequestMIDIAccess = function requestMIDIAccess(options) {
     const presentBluetooth = options?.presentBluetooth === true;
-    return MaestroMidi.requestAccess({ presentBluetooth }).then((result) => {
+    return MaestroMidi.requestAccess({ presentBluetooth, rescan: options?.rescan === true }).then((result) => {
       syncMidiInputs(inputs, result && result.inputs);
       if (!access) {
         access = {
@@ -138,6 +138,7 @@ async function installMidiPolyfill() {
           onstatechange: null,
         };
       }
+      access.scanMessage = result?.scanMessage;
       return access;
     });
   };
