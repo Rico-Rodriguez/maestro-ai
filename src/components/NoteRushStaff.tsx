@@ -184,6 +184,18 @@ export default function NoteRushStaff({
   const activeColor = colorNotes ? getKeyStickerColor(activeCard.midi).bg : inkHex;
   const activeKey =
     feedback.status === 'wrong' ? `active-wrong-${feedback.token}` : 'active-steady';
+  const hitRing =
+    feedback.status === 'hit' && feedback.playedPitch !== null
+      ? (() => {
+          const hitClef: 'treble' | 'bass' =
+            clef === 'grand' ? (feedback.playedPitch < 60 ? 'bass' : 'treble') : clef;
+          const hitStep = getStaffYOffset(feedback.playedPitch, hitClef, false);
+          return {
+            cy: bottomYForClef(clef, hitClef) - hitStep * stepPx,
+            color: colorNotes ? getKeyStickerColor(feedback.playedPitch).bg : inkHex,
+          };
+        })()
+      : null;
 
   const trebleTopY = GRAND_TREBLE_BOTTOM_Y - 8 * GRAND_STEP_PX;
   const grandMidY = (trebleTopY + GRAND_BASS_BOTTOM_Y) / 2;
@@ -347,6 +359,19 @@ export default function NoteRushStaff({
         >
           {renderCard(activeCard, ACTIVE_X, activeColor, 1)}
         </g>
+
+        {hitRing ? (
+          <circle
+            key={`hit-ring-${feedback.token}`}
+            cx={ACTIVE_X}
+            cy={hitRing.cy}
+            r={14}
+            fill="none"
+            stroke={hitRing.color}
+            strokeWidth={2}
+            className="hit-ring-pop pointer-events-none"
+          />
+        ) : null}
       </svg>
     </div>
   );

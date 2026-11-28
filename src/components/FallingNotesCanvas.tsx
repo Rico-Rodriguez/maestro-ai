@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { NoteEvent, TimeSigPoint } from '../music/types';
 import type { PracticeGrade } from '../practice/engine';
 import {
+  grooveProgressForStreak,
+  multiplierForStreak,
+  type HitJudgement,
+} from '../practice/groove';
+import {
   getKeyStickerColor,
   getNotePalette,
   type ColorMode,
@@ -27,6 +32,11 @@ export interface FallingNotesCanvasProps {
   expectedPitches?: readonly number[];
   playfulMode?: boolean;
   lookaheadOverride?: number;
+  streak?: number;
+  bestStreak?: number;
+  scorePoints?: number;
+  lastJudgement?: { text: HitJudgement; token: number } | null;
+  milestoneText?: { text: string; token: number } | null;
 }
 
 interface MeasureLine {
@@ -53,6 +63,23 @@ interface DriftingPetal {
   age: number;
   duration: number;
   color: string;
+}
+
+interface ShockwaveRing {
+  x: number;
+  y: number;
+  age: number;
+  duration: number;
+  color: string;
+  echo: boolean;
+}
+
+interface JudgementStamp {
+  x: number;
+  y: number;
+  text: HitJudgement;
+  age: number;
+  duration: number;
 }
 
 interface DrawableBar {
@@ -251,6 +278,11 @@ export function FallingNotesCanvas({
   expectedPitches = [],
   playfulMode = colorMode === 'rainbow',
   lookaheadOverride,
+  streak = 0,
+  bestStreak = 0,
+  scorePoints = 0,
+  lastJudgement = null,
+  milestoneText = null,
 }: FallingNotesCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -295,6 +327,11 @@ export function FallingNotesCanvas({
     hideToolbar,
     expectedPitches,
     playfulMode,
+    streak,
+    bestStreak,
+    scorePoints,
+    lastJudgement,
+    milestoneText,
   });
   stateRef.current = {
     indexedEvents,
@@ -310,6 +347,11 @@ export function FallingNotesCanvas({
     hideToolbar,
     expectedPitches,
     playfulMode,
+    streak,
+    bestStreak,
+    scorePoints,
+    lastJudgement,
+    milestoneText,
   };
 
   useEffect(() => {
@@ -350,12 +392,20 @@ export function FallingNotesCanvas({
     let rafId = 0;
     const blooms: BloomBurst[] = [];
     const petals: DriftingPetal[] = [];
+    const shockwaves: ShockwaveRing[] = [];
+    const judgementStamps: JudgementStamp[] = [];
     const celebratedHitIds = new Set<string>();
     let prevActiveIds = new Set<string>();
     let prevSortedRef = stateRef.current.indexedEvents.sorted;
     let prevLiveBeat = 0;
     let hasAdvancedBeat = false;
     let lastFrameMs = performance.now();
+    let strikeFlashRemaining = 0;
+    let comboPopRemaining = 0;
+    let lastHitX: number | null = null;
+    let lastJudgementToken = 0;
+    let lastMilestoneToken = 0;
+    let activeMilestone: { text: string; age: number; duration: number } | null = null;
 
     const spawnBloom = (x: number, y: number, color: string, maxScale: number) => {
       blooms.push({
@@ -418,14 +468,24 @@ export function FallingNotesCanvas({
           hideToolbar: isHideToolbar,
           expectedPitches: activeExpectedPitches,
           playfulMode: isPlayful,
+          streak: activeStreak,
+          lastJudgement: activeLastJudgement,
+          milestoneText: activeMilestoneText,
         } = stateRef.current;
 
+        const activeMultiplier = multiplierForStreak(activeStreak);
         const suppressChrome = isPlayful && isHideToolbar;
 
         const liveBeat = readBeat();
         if (evData.sorted !== prevSortedRef || liveBeat < prevLiveBeat - 0.5) {
           prevSortedRef = evData.sorted;
           celebratedHitIds.clear();
+          shockwaves.length = 0;
+          judgementStamps.length = 0;
+          activeMilestone = null;
+          strikeFlashRemaining = 0;
+          comboPopRemaining = 0;
+          lastHitX = null;
           prevActiveIds = new Set<string>();
           hasAdvancedBeat = false;
         }
@@ -644,8 +704,20 @@ export function FallingNotesCanvas({
 
           if (grade?.status === 'hit' && !celebratedHitIds.has(ev.id)) {
             celebratedHitIds.add(ev.id);
-            spawnBloom(barX + barW / 2, strikeY, palette.stickerBg, 1.0);
+            const hitX = barX + barW / 2;
+            lastHitX = hitX;
+            spawnBloom(hitX, strikeY, palette.stickerBg, 1.0);
             spawnHitPetals(barX, strikeY, barW, palette.stickerBg);
+            shockwaves.push({
+              x: hitX,
+              y: strikeY,
+              age: 0,
+              duration: 0.32,
+              color: palette.stickerBg,
+              echo: activeMultiplier >= 3,
+            });
+            strikeFlashRemaining = 0.16;
+            comboPopRemaining = 0.16;
           } else if (
             hasAdvancedBeat &&
             isActive &&
@@ -730,11 +802,42 @@ export function FallingNotesCanvas({
           }
         }
 
+        if (activeLastJudgement && activeLastJudgement.token !== lastJudgementToken) {
+          lastJudgementToken = activeLastJudgement.token;
+          judgementStamps.push({
+            x: lastHitX ?? width * 0.5,
+            y: strikeY - 22,
+            text: activeLastJudgement.text,
+            age: 0,
+            duration: 0.52,
+          });
+          strikeFlashRemaining = 0.16;
+          comboPopRemaining = 0.16;
+        }
+        if (activeMilestoneText && activeMilestoneText.token !== lastMilestoneToken) {
+          lastMilestoneToken = activeMilestoneText.token;
+          activeMilestone = {
+            text: activeMilestoneText.text,
+            age: 0,
+            duration: 0.95,
+          };
+        }
+
+        strikeFlashRemaining = Math.max(0, strikeFlashRemaining - dt);
+        comboPopRemaining = Math.max(0, comboPopRemaining - dt);
+        const flashFactor = strikeFlashRemaining / 0.16;
+
         traceRoundedRect(ctx, 0, strikeY - 6, width, 12, 5);
-        ctx.fillStyle = isDark ? 'rgba(240, 101, 149, 0.19)' : 'rgba(214, 51, 108, 0.13)';
+        const ribbonAlpha = (isDark ? 0.19 : 0.13) + 0.14 * flashFactor;
+        ctx.fillStyle = isDark
+          ? `rgba(240, 101, 149, ${ribbonAlpha.toFixed(3)})`
+          : `rgba(214, 51, 108, ${ribbonAlpha.toFixed(3)})`;
         ctx.fill();
         traceRoundedRect(ctx, 0, strikeY - 1, width, 2, 1);
-        ctx.fillStyle = isDark ? 'rgba(240, 101, 149, 0.44)' : 'rgba(183, 35, 85, 0.38)';
+        const lineAlpha = (isDark ? 0.44 : 0.38) + 0.28 * flashFactor;
+        ctx.fillStyle = isDark
+          ? `rgba(240, 101, 149, ${lineAlpha.toFixed(3)})`
+          : `rgba(183, 35, 85, ${lineAlpha.toFixed(3)})`;
         ctx.fill();
 
         const drawOffscreenPill = (pitch: number, side: 'left' | 'right') => {
@@ -811,6 +914,185 @@ export function FallingNotesCanvas({
             ctx.restore();
           }
           ctx.restore();
+        }
+
+        if (shockwaves.length > 0) {
+          ctx.save();
+          for (let i = shockwaves.length - 1; i >= 0; i -= 1) {
+            const s = shockwaves[i];
+            s.age += dt;
+            const t = s.age / s.duration;
+            if (t >= 1) {
+              shockwaves.splice(i, 1);
+              continue;
+            }
+            const eased = 1 - Math.pow(1 - t, 3);
+            const radius = 6 + 28 * eased;
+            const alpha = Math.max(0, 1 - t) * 0.85;
+            ctx.globalAlpha = alpha;
+            ctx.strokeStyle = s.color;
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, radius, 0, Math.PI * 2);
+            ctx.stroke();
+
+            if (s.echo && t > 0.12) {
+              ctx.globalAlpha = alpha * 0.42;
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.arc(s.x, s.y, radius * 1.28, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        }
+
+        if (judgementStamps.length > 0) {
+          ctx.save();
+          ctx.font = '600 13px Nunito, ui-rounded, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = isDark ? '#17131a' : '#fbf7f2';
+          for (let i = judgementStamps.length - 1; i >= 0; i -= 1) {
+            const stamp = judgementStamps[i];
+            stamp.age += dt;
+            const t = stamp.age / stamp.duration;
+            if (t >= 1) {
+              judgementStamps.splice(i, 1);
+              continue;
+            }
+            const eased = 1 - Math.pow(1 - t, 3);
+            const y = stamp.y - 22 * eased;
+            const x = Math.max(36, Math.min(width - 36, stamp.x));
+            const alpha = t < 0.72 ? 1 : Math.max(0, 1 - (t - 0.72) / 0.28);
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle =
+              stamp.text === 'Perfect'
+                ? isDark
+                  ? '#4cc38a'
+                  : '#16a34a'
+                : stamp.text === 'Great'
+                  ? isDark
+                    ? '#f06595'
+                    : '#d6336c'
+                  : isDark
+                    ? '#b9a9b4'
+                    : '#6b5560';
+            ctx.strokeText(stamp.text, x, y);
+            ctx.fillText(stamp.text, x, y);
+          }
+          ctx.restore();
+        }
+
+        if (activeStreak >= 2 && width >= 180 && height >= 80) {
+          const groove = grooveProgressForStreak(activeStreak);
+          const popT = comboPopRemaining / 0.16;
+          const popScale = 1 + 0.12 * popT;
+          const tierText = groove.multiplier >= 2 ? `${groove.multiplier}x` : '';
+          const comboNumText = `${activeStreak}`;
+          const comboWord = 'combo';
+
+          ctx.save();
+          ctx.font = '600 13px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+          const numW = ctx.measureText(comboNumText).width;
+          ctx.font = '500 11px Nunito, ui-rounded, system-ui, sans-serif';
+          const wordW = ctx.measureText(comboWord).width;
+          ctx.font = '600 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+          const tierW = tierText ? ctx.measureText(tierText).width + 8 : 0;
+
+          const padX = 10;
+          const pillW = Math.ceil(padX * 2 + numW + 5 + wordW + tierW);
+          const pillH = 30;
+          const pillX = width - pillW - 10;
+          const pillY = 10;
+
+          ctx.translate(pillX + pillW / 2, pillY + pillH / 2);
+          ctx.scale(popScale, popScale);
+          ctx.translate(-(pillX + pillW / 2), -(pillY + pillH / 2));
+
+          traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 10);
+          ctx.fillStyle = isDark ? 'rgba(31, 26, 34, 0.9)' : 'rgba(255, 253, 251, 0.92)';
+          ctx.fill();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = isDark ? 'rgba(243, 234, 240, 0.12)' : 'rgba(42, 29, 34, 0.1)';
+          ctx.stroke();
+
+          const textY = pillY + 12.5;
+          let cursorX = pillX + padX;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.font = '600 13px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.fillStyle = isDark ? '#f3eaf0' : '#2a1d22';
+          ctx.fillText(comboNumText, cursorX, textY);
+          cursorX += numW + 5;
+
+          ctx.font = '500 11px Nunito, ui-rounded, system-ui, sans-serif';
+          ctx.fillStyle = isDark ? '#b9a9b4' : '#6b5560';
+          ctx.fillText(comboWord, cursorX, textY + 0.5);
+          cursorX += wordW + 8;
+
+          if (tierText) {
+            ctx.font = '600 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+            ctx.fillStyle = isDark ? '#f06595' : '#d6336c';
+            ctx.fillText(tierText, cursorX, textY);
+          }
+
+          const barX = pillX + padX;
+          const barW = pillW - padX * 2;
+          const barY = pillY + pillH - 6.5;
+          const barH = 3.5;
+          traceRoundedRect(ctx, barX, barY, barW, barH, 1.75);
+          ctx.fillStyle = isDark ? 'rgba(243, 234, 240, 0.12)' : 'rgba(42, 29, 34, 0.08)';
+          ctx.fill();
+
+          const fillW = Math.max(barH, barW * groove.progress01);
+          if (groove.progress01 > 0) {
+            traceRoundedRect(ctx, barX, barY, Math.min(barW, fillW), barH, 1.75);
+            ctx.fillStyle = isDark ? '#f06595' : '#d6336c';
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        if (activeMilestone) {
+          activeMilestone.age += dt;
+          const t = activeMilestone.age / activeMilestone.duration;
+          if (t >= 1) {
+            activeMilestone = null;
+          } else {
+            const alpha =
+              t < 0.18
+                ? t / 0.18
+                : t > 0.72
+                  ? Math.max(0, 1 - (t - 0.72) / 0.28)
+                  : 1;
+            const rise = Math.min(1, t / 0.28);
+            const easedRise = 1 - Math.pow(1 - rise, 3);
+            const pillY = 14 - 4 * easedRise;
+
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.font = '600 12px Nunito, ui-rounded, system-ui, sans-serif';
+            const textW = ctx.measureText(activeMilestone.text).width;
+            const pillW = Math.ceil(textW + 22);
+            const pillH = 26;
+            const pillX = Math.round((width - pillW) / 2);
+
+            traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 13);
+            ctx.fillStyle = isDark ? 'rgba(31, 26, 34, 0.9)' : 'rgba(255, 253, 251, 0.92)';
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = isDark ? 'rgba(240, 101, 149, 0.35)' : 'rgba(214, 51, 108, 0.25)';
+            ctx.stroke();
+
+            ctx.fillStyle = isDark ? '#f06595' : '#d6336c';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(activeMilestone.text, pillX + pillW / 2, pillY + pillH / 2);
+            ctx.restore();
+          }
         }
       }
 

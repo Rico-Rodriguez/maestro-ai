@@ -43,6 +43,7 @@ import {
   type NoteRushRecord,
   type NoteRushState,
 } from '../practice/note-rush';
+import { milestoneForStreak, multiplierForStreak } from '../practice/groove';
 import NoteRushStaff from './NoteRushStaff';
 import PianoKeyboard from './PianoKeyboard';
 import { getKeyStickerColor } from './note-colors';
@@ -828,10 +829,13 @@ export default function NoteRushView({
   } else if (rushState.lastFeedback.status === 'hit') {
     feedbackText =
       rushState.streak >= 3
-        ? `Streak ${rushState.streak}. Keep going.`
+        ? 'Correct. Keep going.'
         : 'Correct. Play the next note.';
     feedbackTone = darkMode ? 'text-[#4cc38a]' : 'text-[#16a34a]';
   }
+  const rushMultiplier = multiplierForStreak(rushState.streak);
+  const rushMilestone =
+    rushState.lastFeedback.status === 'hit' ? milestoneForStreak(rushState.streak) : null;
 
   const displayCount =
     rushState.phase === 'finished'
@@ -979,8 +983,32 @@ export default function NoteRushView({
             darkMode={darkMode}
             feedback={rushState.lastFeedback}
           />
-          <div className={`mt-2 text-center text-sm font-medium ${feedbackTone}`}>
-            {feedbackText}
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-sm font-medium">
+            <span className={feedbackTone}>{feedbackText}</span>
+            {rushState.streak >= 3 ? (
+              <span
+                key={`rush-combo-${rushState.lastFeedback.token}`}
+                className={`combo-pop inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                  darkMode
+                    ? 'border-[#f06595]/35 bg-[#f06595]/10 text-[#f06595]'
+                    : 'border-[#d6336c]/25 bg-[#d6336c]/10 text-[#d6336c]'
+                }`}
+              >
+                <span>{rushState.streak} combo</span>
+                {rushMultiplier >= 2 ? <span>· {rushMultiplier}x</span> : null}
+              </span>
+            ) : null}
+            {rushMilestone ? (
+              <span
+                key={`rush-milestone-${rushState.lastFeedback.token}`}
+                className={`font-mono text-xs font-semibold tabular-nums ${
+                  darkMode ? 'text-[#4cc38a]' : 'text-[#16a34a]'
+                }`}
+              >
+                {rushMilestone}
+                {rushMultiplier >= 2 ? ` · ${rushMultiplier}x` : ''}
+              </span>
+            ) : null}
           </div>
         </section>
       ) : summary ? (

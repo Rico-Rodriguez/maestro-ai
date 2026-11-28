@@ -48,6 +48,14 @@ import {
   type PracticeMode,
   type PracticeState,
 } from '../practice/engine';
+import {
+  computeSongRank,
+  judgeHit,
+  milestoneForStreak,
+  multiplierForStreak,
+  pointsForHit,
+  type HitJudgement,
+} from '../practice/groove';
 import FallingNotesCanvas from './FallingNotesCanvas';
 import GrandStaff from './GrandStaff';
 import { deriveKidPrompt } from './kid-feedback';
@@ -283,6 +291,10 @@ export default function PracticeStudio({
   const [wiggleToken, setWiggleToken] = useState(0);
   const [nudgeResetKey, setNudgeResetKey] = useState(0);
   const [artFailedId, setArtFailedId] = useState<string | null>(null);
+  const [scorePoints, setScorePoints] = useState(0);
+  const [lastJudgement, setLastJudgement] = useState<{ text: HitJudgement; token: number } | null>(null);
+  const [milestoneToast, setMilestoneToast] = useState<{ text: string; token: number } | null>(null);
+  const hadMissOnChordRef = useRef(false);
 
 
   const scoreRef = useRef<Score | null>(score);
@@ -399,6 +411,10 @@ export default function PracticeStudio({
     setUserPressedNotes(new Set());
     setUserSustainDown(false);
     setManualRangeOverride(false);
+    setScorePoints(0);
+    setLastJudgement(null);
+    setMilestoneToast(null);
+    hadMissOnChordRef.current = false;
     const nextMode = chooseSmartRangeMode({
       minPitch: score?.minPitch,
       maxPitch: score?.maxPitch,
@@ -563,6 +579,33 @@ export default function PracticeStudio({
           if (prev.mode === 'wait' && next.stats.wrongNotes > prev.stats.wrongNotes) {
             setWiggleToken((w) => w + 1);
           }
+          if (next.stats.wrongNotes > prev.stats.wrongNotes || next.stats.misses > prev.stats.misses) {
+            hadMissOnChordRef.current = true;
+          }
+          if (next.stats.hits > prev.stats.hits) {
+            const newStreak = next.stats.streak;
+            const mult = multiplierForStreak(newStreak);
+            const deltaMs =
+              next.mode === 'tempo' && next.stats.offsetsMs.length > prev.stats.offsetsMs.length
+                ? next.stats.offsetsMs[next.stats.offsetsMs.length - 1]
+                : null;
+            const judgement = judgeHit({
+              mode: next.mode,
+              deltaMs,
+              streak: newStreak,
+              hadPriorMiss: hadMissOnChordRef.current,
+            });
+            setScorePoints((pts) => pts + pointsForHit(judgement, mult));
+            setLastJudgement((prevJ) => ({ text: judgement, token: (prevJ?.token ?? 0) + 1 }));
+            const milestone = milestoneForStreak(newStreak);
+            if (milestone) {
+              const label = mult >= 2 ? `${milestone} · ${mult}x` : milestone;
+              setMilestoneToast((prevM) => ({ text: label, token: (prevM?.token ?? 0) + 1 }));
+            }
+          }
+          if (next.cursor !== prev.cursor) {
+            hadMissOnChordRef.current = false;
+          }
           if (event.source === 'touch' && next.stats.hits > prev.stats.hits) {
             globalThis.__maestroHaptic?.('LIGHT');
           }
@@ -662,6 +705,10 @@ export default function PracticeStudio({
     if (!scoreRef.current) return;
     clearCelebrationTimers();
     schedulerRef.current?.pause();
+    setScorePoints(0);
+    setLastJudgement(null);
+    setMilestoneToast(null);
+    hadMissOnChordRef.current = false;
     const next = dispatchPractice({ type: 'reset' });
     schedulerRef.current?.seekBeat(next.beat);
   }, [dispatchPractice, clearCelebrationTimers]);
@@ -864,6 +911,10 @@ export default function PracticeStudio({
     if (!score || hardestMeasure === null) return;
     clearCelebrationTimers();
     setTempoScale(0.75);
+    setScorePoints(0);
+    setLastJudgement(null);
+    setMilestoneToast(null);
+    hadMissOnChordRef.current = false;
     const loop = { enabled: true, startMeasure: hardestMeasure, endMeasure: hardestMeasure };
     dispatchPractice({ type: 'setLoop', loop });
     const reset = dispatchPractice({ type: 'reset' });
@@ -1615,6 +1666,21 @@ export default function PracticeStudio({
                       {kidPrompt.cheerBadge}
                     </span>
                   ) : null}
+                  {practiceState.stats.streak >= 3 && !practiceState.finished && practiceState.mode !== 'listen' ? (
+                    <span
+                      key={`cue-combo-${lastJudgement?.token ?? practiceState.stats.streak}`}
+                      className={`combo-pop inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[12px] font-semibold tabular-nums ${
+                        darkMode
+                          ? 'border-[#f06595]/35 bg-[#f06595]/10 text-[#f06595]'
+                          : 'border-[#d6336c]/25 bg-[#d6336c]/10 text-[#d6336c]'
+                      }`}
+                    >
+                      <span>{practiceState.stats.streak} combo</span>
+                      {multiplierForStreak(practiceState.stats.streak) >= 2 ? (
+                        <span>· {multiplierForStreak(practiceState.stats.streak)}x</span>
+                      ) : null}
+                    </span>
+                  ) : null}
                 </div>
               </div>
 
@@ -1650,9 +1716,22 @@ export default function PracticeStudio({
 
           {score && practiceState.finished ? (
             <div className={`flex flex-col gap-4 rounded-[20px] border p-5 ${cardSurface}`}>
-              <div>
-                <p className="text-[18px] font-semibold">You played {score.title}</p>
-                <p className={`mt-1 text-sm ${secondaryText}`}>{kidPrompt.headline}</p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-[18px] font-semibold">You played {score.title}</p>
+                  <p className={`mt-1 text-sm ${secondaryText}`}>{kidPrompt.headline}</p>
+                </div>
+                {totalAttempts > 0 && practiceState.mode !== 'listen' ? (
+                  <span
+                    className={`inline-flex h-9 items-center gap-1.5 rounded-[12px] border px-3 font-mono text-sm font-semibold tabular-nums ${
+                      darkMode
+                        ? 'border-[#f06595]/40 bg-[#f06595]/15 text-[#f06595]'
+                        : 'border-[#d6336c]/30 bg-[#d6336c]/10 text-[#d6336c]'
+                    }`}
+                  >
+                    Rank {computeSongRank(accuracyPct)}
+                  </span>
+                ) : null}
               </div>
 
               {gardenFlowers.length > 0 ? (
@@ -1673,6 +1752,7 @@ export default function PracticeStudio({
                 <span>
                   {practiceState.stats.hits}/{Math.max(1, practiceState.chords.length)} notes
                 </span>
+                <span>Score {scorePoints.toLocaleString()}</span>
                 <span>Accuracy {totalAttempts > 0 ? `${accuracyPct}%` : '—'}</span>
                 <span>
                   Avg offset{' '}
@@ -1794,6 +1874,11 @@ export default function PracticeStudio({
                       expectedPitches={expectedPitches}
                       playfulMode={colorMode === 'rainbow'}
                       lookaheadOverride={tempoScale <= 0.7 ? 8 : 6}
+                      streak={practiceState.stats.streak}
+                      bestStreak={practiceState.stats.bestStreak}
+                      scorePoints={scorePoints}
+                      lastJudgement={lastJudgement}
+                      milestoneText={milestoneToast}
                     />
                   </div>
 

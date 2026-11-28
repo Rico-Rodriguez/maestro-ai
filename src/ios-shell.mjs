@@ -160,6 +160,10 @@ export async function installNativeShell() {
           rms: Number(data?.rms ?? 0),
           freq: Number(data?.freq ?? 0),
           clarity: Number(data?.clarity ?? 0),
+          topMidi: data?.topMidi == null ? null : Number(data.topMidi),
+          candidates: Array.isArray(data?.candidates)
+            ? data.candidates.map(Number).filter(Number.isFinite)
+            : [],
         });
       });
       let timer;
