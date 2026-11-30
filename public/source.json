@@ -19,12 +19,21 @@
       "iconURL": "https://rico-rodriguez.github.io/maestro-ai/icon-1024.png",
       "tintColor": "#D97706",
       "category": "music",
-      "version": "1.0.29",
-      "versionDate": "2026-11-28T23:59:32Z",
-      "versionDescription": "Maestro AI iOS build 1.0.29 (2f345e1).",
-      "downloadURL": "https://github.com/Rico-Rodriguez/maestro-ai/releases/download/v1.0.29/MaestroAI-1.0.29.ipa",
-      "size": 13313204,
+      "version": "1.0.30",
+      "versionDate": "2026-11-30T01:49:27Z",
+      "versionDescription": "Maestro AI iOS build 1.0.30 (65bd82a).",
+      "downloadURL": "https://github.com/Rico-Rodriguez/maestro-ai/releases/download/v1.0.30/MaestroAI-1.0.30.ipa",
+      "size": 13320971,
       "versions": [
+        {
+          "version": "1.0.30",
+          "buildVersion": "30",
+          "date": "2026-11-30T01:49:27Z",
+          "localizedDescription": "Maestro AI iOS build 1.0.30 (65bd82a).",
+          "downloadURL": "https://github.com/Rico-Rodriguez/maestro-ai/releases/download/v1.0.30/MaestroAI-1.0.30.ipa",
+          "size": 13320971,
+          "minOSVersion": "15.0"
+        },
         {
           "version": "1.0.29",
           "buildVersion": "29",
@@ -104,15 +113,6 @@
           "localizedDescription": "Maestro AI iOS build 1.0.20 (ac87e1a).",
           "downloadURL": "https://github.com/Rico-Rodriguez/maestro-ai/releases/download/v1.0.20/MaestroAI-1.0.20.ipa",
           "size": 13155305,
-          "minOSVersion": "15.0"
-        },
-        {
-          "version": "1.0.19",
-          "buildVersion": "19",
-          "date": "2026-11-28T04:05:25Z",
-          "localizedDescription": "Maestro AI iOS build 1.0.19 (db414b1).",
-          "downloadURL": "https://github.com/Rico-Rodriguez/maestro-ai/releases/download/v1.0.19/MaestroAI-1.0.19.ipa",
-          "size": 13155128,
           "minOSVersion": "15.0"
         }
       ],
