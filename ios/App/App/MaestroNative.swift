@@ -229,8 +229,12 @@ private final class NativePianoAnalyzer {
     }
 
     private let spectralN = 4096
+    private let spectralWindowN = 2048
     private let spectralHalfN = 2048
     private let spectralLog2N: vDSP_Length = 12
+    private let fastAutocorrN = 4096
+    private let fastAutocorrHalfN = 2048
+    private let fastAutocorrLog2N: vDSP_Length = 12
     private let autocorrN = 8192
     private let autocorrHalfN = 4096
     private let autocorrLog2N: vDSP_Length = 13
@@ -239,6 +243,8 @@ private final class NativePianoAnalyzer {
     private let minPianoFreq = 27.0
     private let maxPianoFreq = 4250.0
     private let minMpmClarity = 0.65
+    private let adaptiveMpmStrongClarity = 0.72
+    private let adaptiveMpmLowBassHz = 140.0
     private let mpmKeyThreshold = 0.85
 
     private let minSpectralMidi = 36
@@ -250,11 +256,11 @@ private final class NativePianoAnalyzer {
     private let noiseFloorMult = 3.8
     private let fluxBaselineRatio = 0.65
     private let onsetCooldownMs = 150.0
-    private let baselineDecayAlpha = 0.35
-    private let baselineRiseAlpha = 0.22
+    private let baselineHistoryFrames = 3
     private let maxOnsetsPerFrame = 2
 
     private let fftSetupSpectral: FFTSetup?
+    private let fftSetupFastAutocorr: FFTSetup?
     private let fftSetupAutocorr: FFTSetup?
 
     private let midiFreqs: [Double]
@@ -274,21 +280,27 @@ private final class NativePianoAnalyzer {
     private var scores: [Double]
     private var f1Energy: [Double]
     private var flux: [Double]
-    private var baseline: [Double]
+    private var scoreHistory: [[Double]]
+    private var historyIndex = 0
     private var lastOnsetMs: [Double]
     private var isRawCandidate: [Bool]
 
     init() {
         fftSetupSpectral = vDSP_create_fftsetup(spectralLog2N, FFTRadix(kFFTRadix2))
+        fftSetupFastAutocorr = vDSP_create_fftsetup(fastAutocorrLog2N, FFTRadix(kFFTRadix2))
         fftSetupAutocorr = vDSP_create_fftsetup(autocorrLog2N, FFTRadix(kFFTRadix2))
 
         let baseMidi = minSpectralMidi
-        midiFreqs = (0..<midiCount).map { idx in
+        let mCount = midiCount
+        let winN = spectralWindowN
+        let winDenom = Double(winN - 1)
+        let histFrames = baselineHistoryFrames
+
+        midiFreqs = (0..<mCount).map { idx in
             440.0 * pow(2.0, Double(baseMidi + idx - 69) / 12.0)
         }
-        let denom = Double(spectralN - 1)
-        hannWindow = (0..<spectralN).map { i in
-            Float(0.5 * (1.0 - cos((2.0 * Double.pi * Double(i)) / denom)))
+        hannWindow = (0..<winN).map { i in
+            Float(0.5 * (1.0 - cos((2.0 * Double.pi * Double(i)) / winDenom)))
         }
         spectralWindowed = [Float](repeating: 0, count: spectralN)
         spectralReal = [Float](repeating: 0, count: spectralHalfN)
@@ -302,16 +314,19 @@ private final class NativePianoAnalyzer {
         autocorrOutput = [Float](repeating: 0, count: autocorrN)
         nsdf = [Double](repeating: 0, count: spectralN)
 
-        scores = [Double](repeating: 0, count: midiCount)
-        f1Energy = [Double](repeating: 0, count: midiCount)
-        flux = [Double](repeating: 0, count: midiCount)
-        baseline = [Double](repeating: 0, count: midiCount)
-        lastOnsetMs = [Double](repeating: -Double.infinity, count: midiCount)
-        isRawCandidate = [Bool](repeating: false, count: midiCount)
+        scores = [Double](repeating: 0, count: mCount)
+        f1Energy = [Double](repeating: 0, count: mCount)
+        flux = [Double](repeating: 0, count: mCount)
+        scoreHistory = (0..<histFrames).map { _ in [Double](repeating: 0, count: mCount) }
+        lastOnsetMs = [Double](repeating: -Double.infinity, count: mCount)
+        isRawCandidate = [Bool](repeating: false, count: mCount)
     }
 
     deinit {
         if let setup = fftSetupSpectral {
+            vDSP_destroy_fftsetup(setup)
+        }
+        if let setup = fftSetupFastAutocorr {
             vDSP_destroy_fftsetup(setup)
         }
         if let setup = fftSetupAutocorr {
@@ -320,8 +335,13 @@ private final class NativePianoAnalyzer {
     }
 
     func reset() {
+        for f in 0..<baselineHistoryFrames {
+            for i in 0..<midiCount {
+                scoreHistory[f][i] = 0
+            }
+        }
+        historyIndex = 0
         for i in 0..<midiCount {
-            baseline[i] = 0
             lastOnsetMs[i] = -Double.infinity
         }
     }
@@ -333,7 +353,7 @@ private final class NativePianoAnalyzer {
             return FrameResult(rms: 0, freq: 0, clarity: 0, topMidi: nil, candidates: [])
         }
 
-        let envLen = min(1024, count)
+        let envLen = min(spectralWindowN, count)
         var rmsFloat: Float = 0
         samples.withUnsafeBufferPointer { buf in
             if let base = buf.baseAddress {
@@ -346,18 +366,71 @@ private final class NativePianoAnalyzer {
             return FrameResult(rms: rms.isFinite ? rms : 0, freq: 0, clarity: 0, topMidi: nil, candidates: [])
         }
 
-        let (freq, clarity) = detectMpm(samples: samples, sampleRate: sampleRate)
+        let (freq, clarity) = detectAdaptiveMpm(samples: samples, sampleRate: sampleRate)
         let (topMidi, candidates) = detectSpectral(samples: samples, sampleRate: sampleRate, nowMs: nowMs)
         return FrameResult(rms: rms, freq: freq, clarity: clarity, topMidi: topMidi, candidates: candidates)
     }
 
-    private func detectMpm(samples: [Float], sampleRate: Double) -> (Double, Double) {
-        guard let setupAutocorr = fftSetupAutocorr else { return (0, 0) }
+    private func detectAdaptiveMpm(samples: [Float], sampleRate: Double) -> (Double, Double) {
+        let (fastFreq, fastClarity) = detectMpm2048(samples: samples, sampleRate: sampleRate)
+        if fastClarity >= adaptiveMpmStrongClarity && fastFreq >= adaptiveMpmLowBassHz {
+            return (fastFreq, fastClarity)
+        }
+        guard samples.count > spectralWindowN else {
+            return (fastFreq, fastClarity)
+        }
+        let (slowFreq, slowClarity) = detectMpm4096(samples: samples, sampleRate: sampleRate)
+        if fastFreq <= 0 {
+            return (slowFreq, slowClarity)
+        }
+        if slowFreq <= 0 {
+            return (fastFreq, fastClarity)
+        }
+        if fastFreq < adaptiveMpmLowBassHz {
+            return (slowFreq, slowClarity)
+        }
+        return slowClarity > fastClarity ? (slowFreq, slowClarity) : (fastFreq, fastClarity)
+    }
+
+    private func detectMpm2048(samples: [Float], sampleRate: Double) -> (Double, Double) {
+        detectMpmWindow(
+            samples: samples,
+            sampleRate: sampleRate,
+            windowSize: spectralWindowN,
+            fftN: fastAutocorrN,
+            halfN: fastAutocorrHalfN,
+            log2N: fastAutocorrLog2N,
+            setup: fftSetupFastAutocorr
+        )
+    }
+
+    private func detectMpm4096(samples: [Float], sampleRate: Double) -> (Double, Double) {
+        detectMpmWindow(
+            samples: samples,
+            sampleRate: sampleRate,
+            windowSize: spectralN,
+            fftN: autocorrN,
+            halfN: autocorrHalfN,
+            log2N: autocorrLog2N,
+            setup: fftSetupAutocorr
+        )
+    }
+
+    private func detectMpmWindow(
+        samples: [Float],
+        sampleRate: Double,
+        windowSize: Int,
+        fftN: Int,
+        halfN: Int,
+        log2N: vDSP_Length,
+        setup: FFTSetup?
+    ) -> (Double, Double) {
+        guard let setupAutocorr = setup else { return (0, 0) }
         let count = samples.count
-        let copyCount = min(spectralN, count)
+        let copyCount = min(windowSize, count)
         guard copyCount > 8 else { return (0, 0) }
 
-        for i in 0..<autocorrN {
+        for i in 0..<fftN {
             autocorrInput[i] = 0
         }
         let srcStart = count - copyCount
@@ -380,24 +453,24 @@ private final class NativePianoAnalyzer {
                 var split = DSPSplitComplex(realp: realPtr, imagp: imagPtr)
                 autocorrInput.withUnsafeBytes { rawIn in
                     if let base = rawIn.bindMemory(to: DSPComplex.self).baseAddress {
-                        vDSP_ctoz(base, 2, &split, 1, vDSP_Length(autocorrHalfN))
+                        vDSP_ctoz(base, 2, &split, 1, vDSP_Length(halfN))
                     }
                 }
-                vDSP_fft_zrip(setupAutocorr, &split, 1, autocorrLog2N, FFTDirection(kFFTDirection_Forward))
+                vDSP_fft_zrip(setupAutocorr, &split, 1, log2N, FFTDirection(kFFTDirection_Forward))
                 let dc = realPtr[0]
                 let nyq = imagPtr[0]
                 realPtr[0] = dc * dc
                 imagPtr[0] = nyq * nyq
-                for k in 1..<autocorrHalfN {
+                for k in 1..<halfN {
                     let re = realPtr[k]
                     let im = imagPtr[k]
                     realPtr[k] = re * re + im * im
                     imagPtr[k] = 0
                 }
-                vDSP_fft_zrip(setupAutocorr, &split, 1, autocorrLog2N, FFTDirection(kFFTDirection_Inverse))
+                vDSP_fft_zrip(setupAutocorr, &split, 1, log2N, FFTDirection(kFFTDirection_Inverse))
                 autocorrOutput.withUnsafeMutableBytes { rawOut in
                     if let base = rawOut.bindMemory(to: DSPComplex.self).baseAddress {
-                        vDSP_ztoc(&split, 1, base, 2, vDSP_Length(autocorrHalfN))
+                        vDSP_ztoc(&split, 1, base, 2, vDSP_Length(halfN))
                     }
                 }
             }
@@ -490,9 +563,9 @@ private final class NativePianoAnalyzer {
         for i in 0..<spectralN {
             spectralWindowed[i] = 0
         }
-        let copyCount = min(spectralN, count)
+        let copyCount = min(spectralWindowN, count)
         let srcOff = count - copyCount
-        let dstOff = spectralN - copyCount
+        let dstOff = spectralWindowN - copyCount
         for i in 0..<copyCount {
             let idx = dstOff + i
             spectralWindowed[idx] = samples[srcOff + i] * hannWindow[idx]
@@ -508,10 +581,10 @@ private final class NativePianoAnalyzer {
                     }
                 }
                 vDSP_fft_zrip(setupSpectral, &split, 1, spectralLog2N, FFTDirection(kFFTDirection_Forward))
-                let invN = Float(1.0 / Double(spectralN))
-                let scale = Float(2.0 / Double(spectralN))
-                mag[0] = abs(realPtr[0]) * invN
-                mag[spectralHalfN] = abs(imagPtr[0]) * invN
+                let invWindow = Float(1.0 / Double(spectralWindowN))
+                let scale = Float(2.0 / Double(spectralWindowN))
+                mag[0] = abs(realPtr[0]) * invWindow
+                mag[spectralHalfN] = abs(imagPtr[0]) * invWindow
                 for k in 1..<spectralHalfN {
                     mag[k] = hypot(realPtr[k], imagPtr[k]) * scale
                 }
@@ -540,6 +613,7 @@ private final class NativePianoAnalyzer {
 
         let minScore = max(absMinScore, noiseFloor * noiseFloorMult)
         let minF1ForSuppress = max(absMinScore * 0.5, noiseFloor * 3.0)
+        let delayedBaseline = scoreHistory[historyIndex]
 
         for idx in 0..<midiCount {
             let f0 = midiFreqs[idx]
@@ -563,7 +637,7 @@ private final class NativePianoAnalyzer {
             }
             scores[idx] = total
             f1Energy[idx] = f1
-            flux[idx] = max(0, total - baseline[idx])
+            flux[idx] = max(0, total - delayedBaseline[idx])
         }
 
         var topIdx = -1
@@ -598,7 +672,7 @@ private final class NativePianoAnalyzer {
             if scores[idx] >= minScore,
                f1Energy[idx] >= minF1ForSuppress * 0.8,
                f1Energy[idx] >= scores[idx] * 0.04,
-               flux[idx] >= baseline[idx] * fluxBaselineRatio + minFlux,
+               flux[idx] >= delayedBaseline[idx] * fluxBaselineRatio + minFlux,
                nowMs - lastOnsetMs[idx] >= onsetCooldownMs {
                 isRawCandidate[idx] = true
                 rawIndices.append(idx)
@@ -608,8 +682,8 @@ private final class NativePianoAnalyzer {
         var filteredIndices: [Int] = []
         for idx in rawIndices {
             var suppressed = false
-            if (idx >= 1 && scores[idx - 1] >= scores[idx] * 1.25) ||
-               (idx + 1 < midiCount && scores[idx + 1] >= scores[idx] * 1.25) {
+            if (idx >= 1 && scores[idx - 1] >= scores[idx] * 1.05) ||
+               (idx + 1 < midiCount && scores[idx + 1] >= scores[idx] * 1.05) {
                 suppressed = true
             }
             if !suppressed, idx >= 12 {
@@ -637,6 +711,11 @@ private final class NativePianoAnalyzer {
                     suppressed = true
                 }
             }
+            if !suppressed, topIdx != -1, idx != topIdx,
+               scores[idx] < topScore * 0.25,
+               f1Energy[idx] < f1Energy[topIdx] * 0.05 {
+                suppressed = true
+            }
             if !suppressed {
                 filteredIndices.append(idx)
             }
@@ -644,7 +723,6 @@ private final class NativePianoAnalyzer {
 
         filteredIndices.sort { flux[$0] > flux[$1] }
         let chosen = Array(filteredIndices.prefix(maxOnsetsPerFrame))
-        let chosenSet = Set(chosen)
         var onsetMidis: [Int] = []
         for idx in chosen {
             lastOnsetMs[idx] = nowMs
@@ -652,16 +730,9 @@ private final class NativePianoAnalyzer {
         }
 
         for idx in 0..<midiCount {
-            let s = scores[idx]
-            let prev = baseline[idx]
-            if chosenSet.contains(idx) || (prev < absMinScore && s >= minScore) {
-                baseline[idx] = s * 0.85
-            } else if s < prev {
-                baseline[idx] = prev * (1.0 - baselineDecayAlpha) + s * baselineDecayAlpha
-            } else {
-                baseline[idx] = prev * (1.0 - baselineRiseAlpha) + s * baselineRiseAlpha
-            }
+            scoreHistory[historyIndex][idx] = scores[idx]
         }
+        historyIndex = (historyIndex + 1) % baselineHistoryFrames
 
         return (topMidi, onsetMidis)
     }

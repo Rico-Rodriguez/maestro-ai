@@ -24,6 +24,8 @@ const MIN_ENVELOPE_RMS = 0.0012;
 const MIN_PIANO_FREQ = 27;
 const MAX_PIANO_FREQ = 4250;
 const MIN_MPM_CLARITY = 0.65;
+const ADAPTIVE_MPM_STRONG_CLARITY = 0.72;
+const ADAPTIVE_MPM_LOW_BASS_HZ = 140;
 
 const MIN_SPECTRAL_MIDI = 36;
 const MAX_SPECTRAL_MIDI = 96;
@@ -34,8 +36,8 @@ const MIN_FLUX = 0.0012;
 const NOISE_FLOOR_MULT = 3.8;
 const FLUX_BASELINE_RATIO = 0.65;
 const ONSET_COOLDOWN_MS = 150;
-const BASELINE_DECAY_ALPHA = 0.35;
-const BASELINE_RISE_ALPHA = 0.22;
+const BASELINE_HISTORY_FRAMES = 3;
+const SPECTRAL_WINDOW_SIZE = 2048;
 const MAX_ONSETS_PER_FRAME = 2;
 
 const MIDI_FREQS = new Float64Array(SPECTRAL_MIDI_COUNT);
@@ -147,11 +149,12 @@ export function computeEnvelopeRms(buffer: Float32Array, tailSamples = 1024): nu
 export function createMpmPitchDetector(bufferSize = 4096): MpmPitchDetector {
   const detector = PitchDetector.forFloat32Array(bufferSize);
   let scratch: Float32Array | null = null;
+  const envelopeSize = Math.min(2048, bufferSize);
 
   return {
     detect(buffer: Float32Array, sampleRate: number): MpmPitchResult | null {
       if (buffer.length === 0 || sampleRate <= 0) return null;
-      const rms = computeEnvelopeRms(buffer, 1024);
+      const rms = computeEnvelopeRms(buffer, envelopeSize);
       if (!Number.isFinite(rms) || rms < MIN_ENVELOPE_RMS) return null;
 
       let input = buffer;
@@ -182,6 +185,34 @@ export function createMpmPitchDetector(bufferSize = 4096): MpmPitchDetector {
   };
 }
 
+export function createAdaptiveMpmDetector(fastSize = 2048, fallbackSize = 4096): MpmPitchDetector {
+  const fastDetector = createMpmPitchDetector(fastSize);
+  const fallbackDetector = createMpmPitchDetector(fallbackSize);
+
+  return {
+    detect(buffer: Float32Array, sampleRate: number): MpmPitchResult | null {
+      if (buffer.length === 0 || sampleRate <= 0) return null;
+      const rms = computeEnvelopeRms(buffer, Math.min(fastSize, buffer.length));
+      if (!Number.isFinite(rms) || rms < MIN_ENVELOPE_RMS) return null;
+
+      const fast = fastDetector.detect(buffer, sampleRate);
+      if (fast && fast.clarity >= ADAPTIVE_MPM_STRONG_CLARITY && fast.freq >= ADAPTIVE_MPM_LOW_BASS_HZ) {
+        return { ...fast, rms };
+      }
+
+      if (buffer.length <= fastSize) {
+        return fast ? { ...fast, rms } : null;
+      }
+
+      const slow = fallbackDetector.detect(buffer, sampleRate);
+      if (!fast) return slow ? { ...slow, rms } : null;
+      if (!slow) return { ...fast, rms };
+      if (fast.freq < ADAPTIVE_MPM_LOW_BASS_HZ) return { ...slow, rms };
+      return slow.clarity > fast.clarity ? { ...slow, rms } : { ...fast, rms };
+    },
+  };
+}
+
 export function detectPitchMpm(buffer: Float32Array, sampleRate: number): MpmPitchResult | null {
   if (buffer.length === 0 || sampleRate <= 0) return null;
   let detector = mpmDetectorCache.get(buffer.length);
@@ -200,8 +231,10 @@ function normalizePow2Size(requested: number): number {
 
 export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetector {
   const size = normalizePow2Size(fftSize);
+  const windowSize = Math.min(SPECTRAL_WINDOW_SIZE, size);
   const halfSize = size >> 1;
   const tables = getFftTables(size);
+  const windowTables = getFftTables(windowSize);
 
   const re = new Float64Array(size);
   const im = new Float64Array(size);
@@ -209,14 +242,21 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
   const scores = new Float64Array(SPECTRAL_MIDI_COUNT);
   const f1Energy = new Float64Array(SPECTRAL_MIDI_COUNT);
   const flux = new Float64Array(SPECTRAL_MIDI_COUNT);
-  const baseline = new Float64Array(SPECTRAL_MIDI_COUNT);
+  const scoreHistory = Array.from(
+    { length: BASELINE_HISTORY_FRAMES },
+    () => new Float64Array(SPECTRAL_MIDI_COUNT),
+  );
+  let historyIndex = 0;
   const lastOnsetMs = new Float64Array(SPECTRAL_MIDI_COUNT);
   lastOnsetMs.fill(-Infinity);
   const bandScratch = new Float64Array(halfSize + 1);
   const isRawCandidate = new Uint8Array(SPECTRAL_MIDI_COUNT);
 
   const reset = () => {
-    baseline.fill(0);
+    for (let f = 0; f < BASELINE_HISTORY_FRAMES; f += 1) {
+      scoreHistory[f].fill(0);
+    }
+    historyIndex = 0;
     lastOnsetMs.fill(-Infinity);
   };
 
@@ -228,17 +268,17 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
         return { topMidi: null, onsetMidis: [] };
       }
 
-      const rms = computeEnvelopeRms(buffer, 1024);
+      const rms = computeEnvelopeRms(buffer, windowSize);
       if (!Number.isFinite(rms) || rms < MIN_ENVELOPE_RMS) {
         reset();
         return { topMidi: null, onsetMidis: [] };
       }
 
       const nowMs = timeMs ?? (typeof performance !== 'undefined' ? performance.now() : Date.now());
-      const copyCount = Math.min(size, buffer.length);
+      const copyCount = Math.min(windowSize, buffer.length);
       const srcOffset = buffer.length - copyCount;
-      const dstOffset = size - copyCount;
-      const hann = tables.hann;
+      const dstOffset = windowSize - copyCount;
+      const hann = windowTables.hann;
 
       re.fill(0);
       im.fill(0);
@@ -249,12 +289,13 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
 
       fftInPlace(re, im, tables);
 
-      const scale = 4 / size;
-      mag[0] = Math.abs(re[0]) * (2 / size);
+      const dcScale = 2 / windowSize;
+      const scale = 4 / windowSize;
+      mag[0] = Math.abs(re[0]) * dcScale;
       for (let k = 1; k < halfSize; k += 1) {
         mag[k] = Math.hypot(re[k], im[k]) * scale;
       }
-      mag[halfSize] = Math.abs(re[halfSize]) * (2 / size);
+      mag[halfSize] = Math.abs(re[halfSize]) * dcScale;
 
       const binFreq = sampleRate / size;
       const nyquist = sampleRate * 0.5;
@@ -278,6 +319,7 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
 
       const minScore = Math.max(ABS_MIN_SCORE, noiseFloor * NOISE_FLOOR_MULT);
       const minF1ForSuppress = Math.max(ABS_MIN_SCORE * 0.5, noiseFloor * 3.0);
+      const delayedBaseline = scoreHistory[historyIndex];
 
       for (let idx = 0; idx < SPECTRAL_MIDI_COUNT; idx += 1) {
         const f0 = MIDI_FREQS[idx];
@@ -298,7 +340,7 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
         }
         scores[idx] = total;
         f1Energy[idx] = f1;
-        flux[idx] = Math.max(0, total - baseline[idx]);
+        flux[idx] = Math.max(0, total - delayedBaseline[idx]);
       }
 
       let topIdx = -1;
@@ -340,7 +382,7 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
           scores[idx] >= minScore &&
           f1Energy[idx] >= minF1ForSuppress * 0.8 &&
           f1Energy[idx] >= scores[idx] * 0.04 &&
-          flux[idx] >= baseline[idx] * FLUX_BASELINE_RATIO + MIN_FLUX &&
+          flux[idx] >= delayedBaseline[idx] * FLUX_BASELINE_RATIO + MIN_FLUX &&
           nowMs - lastOnsetMs[idx] >= ONSET_COOLDOWN_MS
         ) {
           isRawCandidate[idx] = 1;
@@ -353,10 +395,10 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
         const idx = rawIndices[i];
         let suppressed = false;
 
-        // Adjacent semitones share +/-1 FFT bins in the lower register; reject sidelobe leakage.
+        // Adjacent semitones share +/-1 FFT bins and 2048-Hann mainlobe skirts; reject non-peak leakage.
         if (
-          (idx >= 1 && scores[idx - 1] >= scores[idx] * 1.25) ||
-          (idx + 1 < SPECTRAL_MIDI_COUNT && scores[idx + 1] >= scores[idx] * 1.25)
+          (idx >= 1 && scores[idx - 1] >= scores[idx] * 1.05) ||
+          (idx + 1 < SPECTRAL_MIDI_COUNT && scores[idx + 1] >= scores[idx] * 1.05)
         ) {
           suppressed = true;
         }
@@ -396,6 +438,17 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
           }
         }
 
+        // Reject weak sub-harmonic / mainlobe leakage ghosts when a dominant pitch is sounding.
+        if (
+          !suppressed &&
+          topIdx !== -1 &&
+          idx !== topIdx &&
+          scores[idx] < topScore * 0.25 &&
+          f1Energy[idx] < f1Energy[topIdx] * 0.05
+        ) {
+          suppressed = true;
+        }
+
         if (!suppressed) {
           filteredIndices.push(idx);
         }
@@ -403,7 +456,6 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
 
       filteredIndices.sort((a, b) => flux[b] - flux[a]);
       const chosen = filteredIndices.slice(0, MAX_ONSETS_PER_FRAME);
-      const chosenSet = new Set<number>(chosen);
       const onsetMidis: number[] = [];
       for (let i = 0; i < chosen.length; i += 1) {
         const idx = chosen[i];
@@ -411,17 +463,8 @@ export function createSpectralPianoDetector(fftSize = 4096): SpectralPianoDetect
         onsetMidis.push(MIN_SPECTRAL_MIDI + idx);
       }
 
-      for (let idx = 0; idx < SPECTRAL_MIDI_COUNT; idx += 1) {
-        const s = scores[idx];
-        const prev = baseline[idx];
-        if (chosenSet.has(idx) || (prev < ABS_MIN_SCORE && s >= minScore)) {
-          baseline[idx] = s * 0.85;
-        } else if (s < prev) {
-          baseline[idx] = prev * (1 - BASELINE_DECAY_ALPHA) + s * BASELINE_DECAY_ALPHA;
-        } else {
-          baseline[idx] = prev * (1 - BASELINE_RISE_ALPHA) + s * BASELINE_RISE_ALPHA;
-        }
-      }
+      delayedBaseline.set(scores);
+      historyIndex = (historyIndex + 1) % BASELINE_HISTORY_FRAMES;
 
       return { topMidi, onsetMidis };
     },

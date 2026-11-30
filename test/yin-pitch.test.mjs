@@ -8,6 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let viteServer;
 let yinModule;
 let pianoPitchModule;
+let micAdapterModule;
 
 async function ensureViteServer() {
   if (!viteServer) {
@@ -36,6 +37,14 @@ async function loadPianoPitchModule() {
     pianoPitchModule = await server.ssrLoadModule('/src/input/piano-pitch.ts');
   }
   return pianoPitchModule;
+}
+
+async function loadMicAdapterModule() {
+  if (!micAdapterModule) {
+    const server = await ensureViteServer();
+    micAdapterModule = await server.ssrLoadModule('/src/input/mic-adapter.ts');
+  }
+  return micAdapterModule;
 }
 
 after(async () => {
@@ -392,4 +401,195 @@ test('createSpectralPianoDetector detects G4 onset over decaying C4 and 2-note C
     const res = detector2.process(decayedChord, sampleRate, frame * 25);
     assert.deepEqual(res.onsetMidis, []);
   }
+});
+
+test('createMicNoteArbiter fires sustained + gently modulated piano note once without phantom re-triggers', async () => {
+  const { createMicNoteArbiter } = await loadMicAdapterModule();
+  const arbiter = createMicNoteArbiter();
+  const events = [];
+
+  // Frame 1 clean strike -> immediate 'on'.
+  events.push(
+    ...arbiter.processFrame({
+      rms: 0.06,
+      freq: 440,
+      clarity: 0.94,
+      nowMs: 0,
+      topMidi: 69,
+      candidates: [69],
+    }),
+  );
+
+  // Sustained beating modulation over 800ms (+/- 22% gentle string beating, never dropping to a sharp trough).
+  const rmsPattern = [0.055, 0.044, 0.052, 0.041, 0.050, 0.038, 0.048, 0.039, 0.046];
+  for (let i = 0; i < 40; i += 1) {
+    const nowMs = (i + 1) * 20;
+    const rms = rmsPattern[i % rmsPattern.length];
+    events.push(
+      ...arbiter.processFrame({
+        rms,
+        freq: 440,
+        clarity: 0.91,
+        nowMs,
+        topMidi: 69,
+        candidates: [],
+      }),
+    );
+  }
+
+  // Silence for 210ms releases the note cleanly.
+  events.push(
+    ...arbiter.processFrame({
+      rms: 0.0002,
+      freq: 0,
+      clarity: 0,
+      nowMs: 1020,
+      topMidi: null,
+      candidates: [],
+    }),
+  );
+
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.pitch]),
+    [
+      ['on', 69],
+      ['off', 69],
+    ],
+  );
+});
+
+test('newest-2048 window + 3-frame delayed baseline + arbiter detect a 60ms staccato strike immediately', async () => {
+  const { createAdaptiveMpmDetector, createSpectralPianoDetector } = await loadPianoPitchModule();
+  const { createMicNoteArbiter } = await loadMicAdapterModule();
+  const sampleRate = 48000;
+  const bufferSize = 4096;
+  const c5Freq = midiToFreq(72);
+
+  const mpm = createAdaptiveMpmDetector(2048, bufferSize);
+  const spectral = createSpectralPianoDetector(bufferSize);
+  const arbiter = createMicNoteArbiter();
+
+  // Simulate a 60ms staccato tone arriving only in the newest ~2048 samples of a 4096 buffer
+  // after 2 frames of rising pre-attack ramp (20ms each).
+  const makeTailTone = (gain, sampleCount) => {
+    const buf = new Float32Array(bufferSize);
+    const tone = makePianoHarmonicBuffer(c5Freq, sampleRate, sampleCount);
+    for (let i = 0; i < sampleCount; i += 1) {
+      buf[bufferSize - sampleCount + i] = tone[i] * gain;
+    }
+    return buf;
+  };
+
+  // Frame 0 (t=0): silent room noise floor -> no onset.
+  const quiet = new Float32Array(bufferSize);
+  const s0 = spectral.process(quiet, sampleRate, 0);
+  const m0 = mpm.detect(quiet, sampleRate);
+  assert.deepEqual(
+    arbiter.processFrame({
+      rms: m0?.rms ?? 0,
+      freq: m0?.freq ?? 0,
+      clarity: m0?.clarity ?? 0,
+      nowMs: 0,
+      topMidi: s0.topMidi,
+      candidates: s0.onsetMidis,
+    }),
+    [],
+  );
+
+  // Frame 1 (t=20ms): 60ms staccato note occupies newest 2048 samples -> triggers immediately (< 3 frames).
+  const strikeBuf = makeTailTone(0.5, 2048);
+  const m1 = mpm.detect(strikeBuf, sampleRate);
+  const s1 = spectral.process(strikeBuf, sampleRate, 20);
+  assert.ok(m1 !== null && centsError(m1.freq, c5Freq) <= 25, 'adaptive MPM should lock onto newest 2048 staccato');
+  assert.ok(s1.onsetMidis.includes(72), `spectral detector should fire C5 onset immediately, got ${JSON.stringify(s1.onsetMidis)}`);
+
+  const onsetEvents = arbiter.processFrame({
+    rms: m1.rms,
+    freq: m1.freq,
+    clarity: m1.clarity,
+    nowMs: 20,
+    topMidi: s1.topMidi,
+    candidates: s1.onsetMidis,
+  });
+  assert.deepEqual(onsetEvents.map((e) => [e.kind, e.pitch]), [['on', 72]]);
+});
+
+test('createMicNoteArbiter suppresses decaying tail within 600ms of off while allowing fresh re-strike >= 180ms gap', async () => {
+  const { createMicNoteArbiter } = await loadMicAdapterModule();
+  const arbiter = createMicNoteArbiter();
+
+  // Strike A4 at t=0, release at t=40 -> off at t=250.
+  const ev0 = arbiter.processFrame({ rms: 0.06, freq: 440, clarity: 0.95, nowMs: 0, topMidi: 69, candidates: [69] });
+  assert.deepEqual(ev0.map((e) => [e.kind, e.pitch]), [['on', 69]]);
+  assert.deepEqual(
+    arbiter.processFrame({ rms: 0.02, freq: 440, clarity: 0.9, nowMs: 40, topMidi: 69, candidates: [] }),
+    [],
+  );
+  // Silence until t=250 -> emits 'off' and enters 600ms tail suppression.
+  const evOff = arbiter.processFrame({ rms: 0.0005, freq: 0, clarity: 0, nowMs: 250, topMidi: null, candidates: [] });
+  assert.deepEqual(evOff.map((e) => [e.kind, e.pitch]), [['off', 69]]);
+
+  // Residual decaying tail at t=300..400 (< 180ms gap and decaying RMS) stays suppressed.
+  for (const [t, rms] of [
+    [300, 0.014],
+    [340, 0.012],
+    [380, 0.013],
+    [410, 0.010],
+  ]) {
+    const tailEv = arbiter.processFrame({
+      rms,
+      freq: 440,
+      clarity: 0.89,
+      nowMs: t,
+      topMidi: 69,
+      candidates: [],
+    });
+    assert.deepEqual(tailEv, [], `expected decaying tail at t=${t}ms to stay suppressed`);
+  }
+
+  // Even at t=480 (230ms after off, still inside 600ms), gentle decaying tail without jump stays suppressed.
+  assert.deepEqual(
+    arbiter.processFrame({ rms: 0.011, freq: 440, clarity: 0.89, nowMs: 480, topMidi: 69, candidates: [] }),
+    [],
+  );
+
+  // Fresh struck note at t=520 (270ms >= 180ms gap after off) with crisp RMS jump + spectral impulse triggers cleanly.
+  const reStrike = arbiter.processFrame({
+    rms: 0.055,
+    freq: 440,
+    clarity: 0.95,
+    nowMs: 520,
+    topMidi: 69,
+    candidates: [69],
+  });
+  assert.deepEqual(reStrike.map((e) => [e.kind, e.pitch]), [['on', 69]]);
+});
+
+test('createAdaptiveMpmDetector falls back to 4096 for <140Hz bass notes and arbiter filters harmonic ghosts of strong MPM', async () => {
+  const { createAdaptiveMpmDetector } = await loadPianoPitchModule();
+  const { createMicNoteArbiter } = await loadMicAdapterModule();
+  const sampleRate = 48000;
+  const adaptive = createAdaptiveMpmDetector(2048, 4096);
+
+  // C2 (~65.4 Hz, MIDI 36) is < 140 Hz -> 4096 fallback locks accurately within 25 cents.
+  const c2Freq = midiToFreq(36);
+  const c2Buf = makePianoHarmonicBuffer(c2Freq, sampleRate, 4096);
+  const c2Res = adaptive.detect(c2Buf, sampleRate);
+  assert.ok(c2Res !== null, 'expected C2 detection via 4096 low-bass fallback');
+  assert.ok(centsError(c2Res.freq, c2Freq) <= 25, `expected <= 25 cents on C2, got ${centsError(c2Res.freq, c2Freq).toFixed(2)}`);
+
+  // Harmonic ghosts (+12, +19) of strong MPM C4 (60) are rejected, while genuine E4 (64) joins.
+  const arbiter = createMicNoteArbiter();
+  const events = arbiter.processFrame({
+    rms: 0.06,
+    freq: midiToFreq(60),
+    clarity: 0.93,
+    nowMs: 0,
+    topMidi: 60,
+    candidates: [72, 79, 64],
+  });
+  assert.deepEqual(events.map((e) => [e.kind, e.pitch]), [
+    ['on', 60],
+    ['on', 64],
+  ]);
 });
