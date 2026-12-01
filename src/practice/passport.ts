@@ -87,7 +87,7 @@ export type PassportState = {
   litDays: number[];
 };
 
-export type SongCompletionInput = {
+export interface SongCompletionInput {
   songId: string;
   accuracyPct: number;
   bestStreak: number;
@@ -96,7 +96,19 @@ export type SongCompletionInput = {
   handFilter: HandFilter;
   pitchSpanSemitones: number;
   hadLongHold: boolean;
-};
+}
+
+export interface RecitalSummary {
+  starsEarned: 1 | 2 | 3;
+  headline: string;
+  subline: string;
+  stampedCharmId: PassportCharmId;
+  isNewCharm: boolean;
+  isNewBestAccuracy: boolean;
+  previousBestAccuracy: number | null;
+  litDaysCount: number;
+  earnedCharmsCount: number;
+}
 
 export function starsForAccuracy(accuracyPct: number): 1 | 2 | 3 {
   if (accuracyPct >= 95) return 3;
@@ -300,6 +312,101 @@ export function stampPassportCharm(
     charms: {
       ...state.charms,
       [charmId]: state.charms[charmId] ?? now.getTime(),
+    },
+  };
+}
+
+function buildRecitalCopy(
+  starsEarned: 1 | 2 | 3,
+  input: SongCompletionInput,
+  roundedAccuracy: number,
+  previousBestAccuracy: number | null,
+  isNewBestAccuracy: boolean,
+): { headline: string; subline: string } {
+  if (isNewBestAccuracy && previousBestAccuracy !== null) {
+    return {
+      headline: 'New personal best',
+      subline: `Up from ${previousBestAccuracy}% to ${roundedAccuracy}%`,
+    };
+  }
+  if (starsEarned === 3 && input.bestStreak >= 20) {
+    return {
+      headline: 'Concert ready',
+      subline: `Clean phrasing with ${input.bestStreak} notes in a row`,
+    };
+  }
+  if (starsEarned === 3 && input.viewLayout === 'notation') {
+    return {
+      headline: 'Sheet music star',
+      subline: 'Read cleanly straight from the staff',
+    };
+  }
+  if (starsEarned === 3 && input.mode === 'tempo') {
+    return {
+      headline: 'Right on the beat',
+      subline: 'Steady rhythm from start to finish',
+    };
+  }
+  if (starsEarned === 3) {
+    return {
+      headline: 'Clean phrasing from start to finish',
+      subline: 'Three Melody Stars earned',
+    };
+  }
+  if (starsEarned === 2 && input.handFilter === 'BOTH') {
+    return {
+      headline: 'Smooth control across both hands',
+      subline: 'Getting closer to three stars',
+    };
+  }
+  if (starsEarned === 2) {
+    return {
+      headline: 'Smooth playing',
+      subline: 'Steady hands and clear notes',
+    };
+  }
+  return {
+    headline: 'Good run through the song',
+    subline: 'Every bar gets clearer with practice',
+  };
+}
+
+export function buildRecitalSummary(
+  prevState: PassportState,
+  input: SongCompletionInput,
+  now: Date = new Date(),
+): { state: PassportState; summary: RecitalSummary } {
+  const completion = recordSongCompletion(prevState, input, now);
+  const stampedState = stampPassportCharm(completion.state, completion.recommendedCharmId, now);
+  const isNewCharm = prevState.charms[completion.recommendedCharmId] === undefined;
+  const previousBestAccuracy = prevState.songMastery[input.songId]?.bestAccuracy ?? null;
+  const roundedAccuracy = Number.isFinite(input.accuracyPct)
+    ? Math.max(0, Math.min(100, Math.round(input.accuracyPct)))
+    : 0;
+  const isNewBestAccuracy =
+    previousBestAccuracy !== null && roundedAccuracy > previousBestAccuracy;
+  const litDaysCount = stampedState.litDays.length;
+  const earnedCharmsCount = Object.keys(stampedState.charms).length;
+  const { headline, subline } = buildRecitalCopy(
+    completion.starsEarned,
+    input,
+    roundedAccuracy,
+    previousBestAccuracy,
+    isNewBestAccuracy,
+  );
+
+  return {
+    state: stampedState,
+    summary: {
+      starsEarned: completion.starsEarned,
+      headline,
+      subline,
+      stampedCharmId: completion.recommendedCharmId,
+      isNewCharm,
+      isNewBestAccuracy,
+      previousBestAccuracy,
+      litDaysCount,
+      earnedCharmsCount,
     },
   };
 }

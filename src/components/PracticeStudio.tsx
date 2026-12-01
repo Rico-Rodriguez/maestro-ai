@@ -60,19 +60,18 @@ import {
   type HitJudgement,
 } from '../practice/groove';
 import {
+  buildRecitalSummary,
   loadPassportState,
   PASSPORT_CHARMS,
-  recordSongCompletion,
   savePassportState,
-  stampPassportCharm,
-  type PassportCharmId,
+  type RecitalSummary,
 } from '../practice/passport';
 import FallingNotesCanvas, { type HoldTrail } from './FallingNotesCanvas';
 import GrandStaff from './GrandStaff';
 import { computeSeedWindowLimit, deriveKidPrompt } from './kid-feedback';
 import type { SavedMuseScore } from './LibraryView';
 import { gardenFromGrades, getKeyStickerColor, type ColorMode } from './note-colors';
-import { MelodyStars, PassportCharmIcon } from './PassportBadges';
+import { MasteryRing, MelodyStars, PassportCharmIcon } from './PassportBadges';
 import {
   autoOctaveShiftForPitches,
   buildPianoLayout,
@@ -310,11 +309,7 @@ export default function PracticeStudio({
   const [lastJudgement, setLastJudgement] = useState<{ text: HitJudgement; token: number } | null>(null);
   const [milestoneToast, setMilestoneToast] = useState<{ text: string; token: number } | null>(null);
   const [phraseSweepToken, setPhraseSweepToken] = useState(0);
-  const [ceremonyState, setCeremonyState] = useState<{
-    starsEarned: 1 | 2 | 3;
-    recommendedCharmId: PassportCharmId;
-    stampedCharmId: PassportCharmId | null;
-  } | null>(null);
+  const [recitalSummary, setRecitalSummary] = useState<RecitalSummary | null>(null);
   const hadMissOnChordRef = useRef(false);
   const hadLongHoldRef = useRef(false);
   const viewLayoutRef = useRef(viewLayout);
@@ -443,7 +438,7 @@ export default function PracticeStudio({
     setLastJudgement(null);
     setMilestoneToast(null);
     setPhraseSweepToken(0);
-    setCeremonyState(null);
+    setRecitalSummary(null);
     hadMissOnChordRef.current = false;
     hadLongHoldRef.current = false;
     const nextMode = chooseSmartRangeMode({
@@ -502,7 +497,7 @@ export default function PracticeStudio({
   useEffect(() => {
     if (!practiceState.finished) {
       prevFinishedRef.current = false;
-      setCeremonyState(null);
+      setRecitalSummary(null);
       return;
     }
     if (!prevFinishedRef.current && practiceState.mode !== 'listen' && score) {
@@ -522,7 +517,7 @@ export default function PracticeStudio({
 
       const finishedState = practiceStateRef.current;
       const finalAccuracy = getAccuracyPercent(finishedState.stats);
-      const completion = recordSongCompletion(loadPassportState(), {
+      const result = buildRecitalSummary(loadPassportState(), {
         songId: score.id,
         accuracyPct: finalAccuracy,
         bestStreak: finishedState.stats.bestStreak,
@@ -532,12 +527,8 @@ export default function PracticeStudio({
         pitchSpanSemitones: Math.max(0, score.maxPitch - score.minPitch),
         hadLongHold: hadLongHoldRef.current,
       });
-      savePassportState(completion.state);
-      setCeremonyState({
-        starsEarned: completion.starsEarned,
-        recommendedCharmId: completion.recommendedCharmId,
-        stampedCharmId: null,
-      });
+      savePassportState(result.state);
+      setRecitalSummary(result.summary);
     }
   }, [practiceState.finished, practiceState.mode, score, clearCelebrationTimers]);
 
@@ -836,31 +827,12 @@ export default function PracticeStudio({
     setLastJudgement(null);
     setMilestoneToast(null);
     setPhraseSweepToken(0);
-    setCeremonyState(null);
+    setRecitalSummary(null);
     hadMissOnChordRef.current = false;
     hadLongHoldRef.current = false;
     const next = dispatchPractice({ type: 'reset' });
     schedulerRef.current?.seekBeat(next.beat);
   }, [dispatchPractice, clearCelebrationTimers]);
-
-  const handleStampPassport = useCallback(() => {
-    if (!ceremonyState || ceremonyState.stampedCharmId) return;
-    const charmId = ceremonyState.recommendedCharmId;
-    void pianoEngine.unlockFromGesture();
-    CELEBRATION_ARPEGGIO.forEach((midi, idx) => {
-      const onTimer = window.setTimeout(() => {
-        pianoEngine.noteOn(midi, 82, undefined, 'playback');
-        const offTimer = window.setTimeout(() => {
-          pianoEngine.noteOff(midi, undefined, 'playback');
-        }, 220);
-        celebrationTimersRef.current.push(offTimer);
-      }, idx * 75);
-      celebrationTimersRef.current.push(onTimer);
-    });
-    const stamped = stampPassportCharm(loadPassportState(), charmId);
-    savePassportState(stamped);
-    setCeremonyState((prev) => (prev ? { ...prev, stampedCharmId: charmId } : prev));
-  }, [ceremonyState]);
 
   const handleModeChange = useCallback(
     (mode: PracticeMode) => {
@@ -880,7 +852,7 @@ export default function PracticeStudio({
     (beat: number) => {
       if (!scoreRef.current) return;
       clearCelebrationTimers();
-      setCeremonyState(null);
+      setRecitalSummary(null);
       dispatchPractice({ type: 'seek', beat });
       schedulerRef.current?.seekBeat(beat);
     },
@@ -1066,7 +1038,7 @@ export default function PracticeStudio({
     setLastJudgement(null);
     setMilestoneToast(null);
     setPhraseSweepToken(0);
-    setCeremonyState(null);
+    setRecitalSummary(null);
     hadMissOnChordRef.current = false;
     hadLongHoldRef.current = false;
     const loop = { enabled: true, startMeasure: hardestMeasure, endMeasure: hardestMeasure };
@@ -1990,146 +1962,185 @@ export default function PracticeStudio({
                 </>
               )}
 
-              {practiceState.finished ? (
-                <div
-                  className={`absolute inset-0 z-20 flex items-center justify-center rounded-[16px] p-3 backdrop-blur-[2px] ${
-                    darkMode ? 'bg-[#17131a]/60' : 'bg-[#fbf5f1]/60'
-                  }`}
-                >
-                  <div className={`flex max-h-full w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-[20px] border p-5 ${cardSurface}`}>
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <p className="text-[18px] font-semibold">You played {score.title}</p>
-                        <p className={`mt-1 text-sm ${secondaryText}`}>{kidPrompt.headline}</p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {ceremonyState ? (
-                          <div
-                            className={`inline-flex h-9 items-center rounded-[12px] border px-2.5 ${
-                              darkMode
-                                ? 'border-[#f3eaf0]/[0.08] bg-[#17131a]'
-                                : 'border-[#2a1d22]/[0.08] bg-[#fbf5f1]'
-                            }`}
-                          >
-                            <MelodyStars stars={ceremonyState.starsEarned} size={18} darkMode={darkMode} />
-                          </div>
-                        ) : null}
-                        {totalAttempts > 0 && practiceState.mode !== 'listen' ? (
-                          <span
-                            className={`inline-flex h-9 items-center gap-1.5 rounded-[12px] border px-3 font-mono text-sm font-semibold tabular-nums ${
-                              darkMode
-                                ? 'border-[#f06595]/40 bg-[#f06595]/15 text-[#f06595]'
-                                : 'border-[#d6336c]/30 bg-[#d6336c]/10 text-[#d6336c]'
-                            }`}
-                          >
-                            Rank {computeSongRank(accuracyPct)}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
+              {practiceState.finished ? (() => {
+                const stampedCharm = recitalSummary
+                  ? PASSPORT_CHARMS.find((c) => c.id === recitalSummary.stampedCharmId) ?? null
+                  : null;
+                const roundedAccuracy = Math.max(0, Math.min(100, Math.round(accuracyPct)));
+                const bestDeltaPct =
+                  recitalSummary?.isNewBestAccuracy && recitalSummary.previousBestAccuracy !== null
+                    ? roundedAccuracy - recitalSummary.previousBestAccuracy
+                    : null;
+                const headline =
+                  practiceState.mode === 'listen'
+                    ? kidPrompt.headline
+                    : (recitalSummary?.headline ?? 'Song finished');
+                const metricSurface = darkMode
+                  ? 'border-[#f3eaf0]/[0.08] bg-[#17131a]'
+                  : 'border-[#2a1d22]/[0.08] bg-[#fbf5f1]';
 
-                    {ceremonyState ? (
-                      !ceremonyState.stampedCharmId ? (
-                        <button
-                          type="button"
-                          onClick={handleStampPassport}
-                          className={`inline-flex h-11 w-full items-center justify-center gap-2.5 rounded-[12px] px-4 text-sm font-semibold transition-colors duration-150 active:scale-[0.98] ${accentFill}`}
+                return (
+                  <div
+                    className={`absolute inset-0 z-20 flex items-center justify-center rounded-[16px] p-3 backdrop-blur-[2px] ${
+                      darkMode ? 'bg-[#17131a]/60' : 'bg-[#fbf5f1]/60'
+                    }`}
+                  >
+                    <div
+                      className={`flex max-h-full w-full max-w-xl flex-col items-center gap-4 overflow-y-auto rounded-[20px] border p-6 text-center ${cardSurface}`}
+                    >
+                      {recitalSummary ? (
+                        <MelodyStars
+                          stars={recitalSummary.starsEarned}
+                          size={34}
+                          darkMode={darkMode}
+                          animated={true}
+                        />
+                      ) : null}
+
+                      <div className="flex flex-col items-center gap-1">
+                        <p className={`text-xs font-medium ${secondaryText}`}>{score.title}</p>
+                        <h3 className="text-[20px] font-semibold tracking-tight">{headline}</h3>
+                        {recitalSummary?.subline ? (
+                          <p className={`text-sm ${secondaryText}`}>{recitalSummary.subline}</p>
+                        ) : null}
+                      </div>
+
+                      <div className="grid w-full grid-cols-3 gap-2.5">
+                        <div className={`flex flex-col items-center justify-center gap-1 rounded-[14px] border px-3 py-2.5 ${metricSurface}`}>
+                          <span className={`text-[11px] font-medium ${mutedText}`}>Mastery</span>
+                          <MasteryRing accuracyPct={accuracyPct} darkMode={darkMode} size={30} />
+                          {bestDeltaPct !== null && bestDeltaPct > 0 ? (
+                            <span className={`font-mono text-[11px] font-medium tabular-nums ${positiveText}`}>
+                              +{bestDeltaPct}% best
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className={`flex flex-col items-center justify-center gap-1 rounded-[14px] border px-3 py-2.5 ${metricSurface}`}>
+                          <span className={`text-[11px] font-medium ${mutedText}`}>Smooth streak</span>
+                          <span className="font-mono text-lg font-semibold tabular-nums">
+                            {practiceState.stats.bestStreak}
+                          </span>
+                        </div>
+
+                        <div className={`flex flex-col items-center justify-center gap-1 rounded-[14px] border px-3 py-2.5 ${metricSurface}`}>
+                          <span className={`text-[11px] font-medium ${mutedText}`}>Rank</span>
+                          <span className={`font-mono text-lg font-semibold tabular-nums ${accentText}`}>
+                            {totalAttempts > 0 && practiceState.mode !== 'listen'
+                              ? computeSongRank(accuracyPct)
+                              : '-'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {recitalSummary && stampedCharm ? (
+                        <div
+                          className={`animate-stamp-drop flex w-full items-center justify-between gap-3 rounded-[14px] border px-3.5 py-3 text-left ${metricSurface}`}
+                          style={{ animationDelay: '340ms' }}
                         >
-                          <PassportCharmIcon
-                            charmId={ceremonyState.recommendedCharmId}
-                            color="currentColor"
-                            size={20}
-                          />
-                          <span>Press to Stamp Recital Passport</span>
-                        </button>
-                      ) : (
-                        (() => {
-                          const stampedCharm = PASSPORT_CHARMS.find(
-                            (c) => c.id === ceremonyState.stampedCharmId,
-                          );
-                          return stampedCharm ? (
+                          <div className="flex min-w-0 items-center gap-3">
                             <div
-                              className={`inline-flex items-center gap-2.5 rounded-[12px] border px-3.5 py-2.5 text-[13px] font-medium ${
-                                darkMode
-                                  ? 'border-[#4cc38a]/30 bg-[#4cc38a]/10 text-[#f3eaf0]'
-                                  : 'border-[#16a34a]/25 bg-[#ecfdf5] text-[#2a1d22]'
-                              }`}
+                              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border"
+                              style={{
+                                backgroundColor: `${stampedCharm.color}1a`,
+                                borderColor: `${stampedCharm.color}45`,
+                              }}
                             >
                               <PassportCharmIcon
                                 charmId={stampedCharm.id}
                                 color={stampedCharm.color}
-                                size={20}
+                                size={24}
                               />
-                              <span>Stamped {stampedCharm.name} into your passport</span>
                             </div>
-                          ) : null;
-                        })()
-                      )
-                    ) : null}
+                            <div className="min-w-0">
+                              <span
+                                className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                  recitalSummary.isNewCharm
+                                    ? darkMode
+                                      ? 'bg-[#4cc38a]/15 text-[#4cc38a]'
+                                      : 'bg-[#16a34a]/10 text-[#16a34a]'
+                                    : darkMode
+                                      ? 'bg-[#f3eaf0]/[0.08] text-[#b9a9b4]'
+                                      : 'bg-[#2a1d22]/[0.06] text-[#6b5560]'
+                                }`}
+                              >
+                                {recitalSummary.isNewCharm ? 'New passport stamp' : 'Passport stamped'}
+                              </span>
+                              <p className="mt-0.5 truncate text-sm font-semibold">{stampedCharm.name}</p>
+                              <p className={`truncate text-xs ${secondaryText}`}>
+                                {stampedCharm.description}
+                              </p>
+                            </div>
+                          </div>
+                          <span className={`shrink-0 font-mono text-xs tabular-nums ${secondaryText}`}>
+                            {recitalSummary.earnedCharmsCount}/{PASSPORT_CHARMS.length} charms ·{' '}
+                            {recitalSummary.litDaysCount}/7 days
+                          </span>
+                        </div>
+                      ) : null}
 
-                    {gardenFlowers.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {gardenFlowers.map((flower, idx) => (
-                          <ChromaFlower
-                            key={flower.id}
-                            color={flower.color}
-                            size={20}
-                            className="animate-garden-grow shrink-0"
-                            style={{ animationDelay: `${(idx % 6) * 40}ms` }}
-                          />
-                        ))}
+                      {gardenFlowers.length > 0 ? (
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          {gardenFlowers.map((flower, idx) => (
+                            <ChromaFlower
+                              key={flower.id}
+                              color={flower.color}
+                              size={20}
+                              className="animate-garden-grow shrink-0"
+                              style={{ animationDelay: `${(idx % 6) * 40}ms` }}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+
+                      <div className={`flex flex-wrap items-center justify-center gap-x-4 gap-y-1 font-mono text-xs tabular-nums ${mutedText}`}>
+                        <span>
+                          {practiceState.stats.hits}/{Math.max(1, practiceState.chords.length)} notes
+                        </span>
+                        <span>Score {scorePoints.toLocaleString()}</span>
+                        <span>
+                          Avg offset{' '}
+                          {practiceState.stats.offsetsMs.length > 0
+                            ? `${avgOffsetMs >= 0 ? '+' : ''}${avgOffsetMs} ms`
+                            : 'N/A'}
+                        </span>
+                        <span>
+                          Hardest bar {hardestMeasure !== null ? hardestMeasure : 'None'}
+                        </span>
                       </div>
-                    ) : null}
 
-                    <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs tabular-nums ${mutedText}`}>
-                      <span>
-                        {practiceState.stats.hits}/{Math.max(1, practiceState.chords.length)} notes
-                      </span>
-                      <span>Score {scorePoints.toLocaleString()}</span>
-                      <span>Accuracy {totalAttempts > 0 ? `${accuracyPct}%` : 'N/A'}</span>
-                      <span>
-                        Avg offset{' '}
-                        {practiceState.stats.offsetsMs.length > 0
-                          ? `${avgOffsetMs >= 0 ? '+' : ''}${avgOffsetMs} ms`
-                          : 'N/A'}
-                      </span>
-                      <span>Best streak {practiceState.stats.bestStreak}</span>
-                      <span>
-                        Hardest measure {hardestMeasure !== null ? `Bar ${hardestMeasure}` : 'None'}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleRestart}
-                        className={`inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[13px] font-medium transition-colors duration-150 active:scale-[0.97] ${accentFill}`}
-                      >
-                        <RotateCcw className="h-4 w-4" strokeWidth={1.5} />
-                        <span>Play again</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onGoToLibrary}
-                        className={`inline-flex h-10 items-center gap-2 rounded-[12px] border px-4 text-[13px] font-medium transition-colors duration-150 ${controlBtn}`}
-                      >
-                        <Library className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
-                        <span>Choose a song</span>
-                      </button>
-                      {hardestMeasure !== null ? (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
                         <button
                           type="button"
-                          onClick={handleDrillHardest}
+                          onClick={handleRestart}
+                          className={`inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[13px] font-medium transition-colors duration-150 active:scale-[0.97] ${accentFill}`}
+                        >
+                          <RotateCcw className="h-4 w-4" strokeWidth={1.5} />
+                          <span>Play again</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onGoToLibrary}
                           className={`inline-flex h-10 items-center gap-2 rounded-[12px] border px-4 text-[13px] font-medium transition-colors duration-150 ${controlBtn}`}
                         >
-                          <Repeat className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
-                          <span>Drill bar {hardestMeasure}</span>
+                          <Library className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
+                          <span>Choose a song</span>
                         </button>
-                      ) : null}
+                        {hardestMeasure !== null ? (
+                          <button
+                            type="button"
+                            onClick={handleDrillHardest}
+                            className={`inline-flex h-10 items-center gap-2 rounded-[12px] border px-4 text-[13px] font-medium transition-colors duration-150 ${controlBtn}`}
+                          >
+                            <Repeat className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
+                            <span>Drill bar {hardestMeasure}</span>
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ) : null}
+                );
+              })() : null}
             </div>
           )}
         </>
