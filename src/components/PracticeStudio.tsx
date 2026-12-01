@@ -56,9 +56,9 @@ import {
   pointsForHit,
   type HitJudgement,
 } from '../practice/groove';
-import FallingNotesCanvas from './FallingNotesCanvas';
+import FallingNotesCanvas, { type HoldTrail } from './FallingNotesCanvas';
 import GrandStaff from './GrandStaff';
-import { deriveKidPrompt } from './kid-feedback';
+import { computeSeedWindowLimit, deriveKidPrompt } from './kid-feedback';
 import type { SavedMuseScore } from './LibraryView';
 import { gardenFromGrades, getKeyStickerColor, type ColorMode } from './note-colors';
 import {
@@ -238,6 +238,7 @@ export default function PracticeStudio({
   const [practiceState, setPracticeState] = useState<PracticeState>(() =>
     score ? createPracticeState(score) : EMPTY_PRACTICE_STATE,
   );
+  const holdTrails = useRef(new Map<number, HoldTrail>());
   const [userPressedNotes, setUserPressedNotes] = useState<Set<number>>(() => new Set());
   const [userSustainDown, setUserSustainDown] = useState(false);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -348,6 +349,7 @@ export default function PracticeStudio({
   const dispatchPractice = useCallback((action: PracticeAction): PracticeState => {
     const activeScore = scoreRef.current;
     if (!activeScore) return practiceStateRef.current;
+    if (action.type !== 'tick' && action.type !== 'noteOn') holdTrails.current.clear();
     const next = reducePractice(practiceStateRef.current, action, activeScore);
     practiceStateRef.current = next;
     setPracticeState(next);
@@ -408,6 +410,7 @@ export default function PracticeStudio({
       : EMPTY_PRACTICE_STATE;
     practiceStateRef.current = next;
     setPracticeState(next);
+    holdTrails.current.clear();
     setUserPressedNotes(new Set());
     setUserSustainDown(false);
     setManualRangeOverride(false);
@@ -555,6 +558,7 @@ export default function PracticeStudio({
   const handleNoteInput = useCallback(
     (event: NoteInput) => {
       if (event.kind === 'on') {
+        holdTrails.current.delete(event.pitch);
         if (event.source !== 'mic') {
           void pianoEngine.unlockFromGesture();
           if (!(event.source === 'midi' && muteLocalForMidiRef.current)) {
@@ -583,6 +587,15 @@ export default function PracticeStudio({
             hadMissOnChordRef.current = true;
           }
           if (next.stats.hits > prev.stats.hits) {
+            if (prev.mode === 'wait') {
+              const note = prev.chords[prev.cursor]?.notes.find(n => n.pitch === event.pitch && !prev.grades[n.id]);
+              if (note && note.duration > 1) {
+                holdTrails.current.set(event.pitch, {
+                  note, source: event.source, startedMs: performance.now(),
+                  durationMs: note.durationSec * 1000 / tempoScaleRef.current,
+                });
+              }
+            }
             const newStreak = next.stats.streak;
             const mult = multiplierForStreak(newStreak);
             const deltaMs =
@@ -620,6 +633,7 @@ export default function PracticeStudio({
       }
 
       if (event.kind === 'off') {
+        if (holdTrails.current.get(event.pitch)?.source === event.source) holdTrails.current.delete(event.pitch);
         if (event.source !== 'mic') {
           pianoEngine.noteOff(event.pitch, undefined, 'user');
         }
@@ -884,13 +898,14 @@ export default function PracticeStudio({
   const seedWindow = useMemo(() => {
     const chords = practiceState.chords;
     if (chords.length === 0) return [];
-    const maxSeeds = 24;
+    const maxSeeds = computeSeedWindowLimit(viewportWidth);
+    const offset = Math.min(8, Math.floor(maxSeeds / 3));
     const start =
       chords.length <= maxSeeds
         ? 0
-        : Math.max(0, Math.min(chords.length - maxSeeds, practiceState.cursor - 8));
+        : Math.max(0, Math.min(chords.length - maxSeeds, practiceState.cursor - offset));
     return chords.slice(start, start + maxSeeds);
-  }, [practiceState.chords, practiceState.cursor]);
+  }, [practiceState.chords, practiceState.cursor, viewportWidth]);
 
   const unopenedSaved = useMemo(() => {
     const openIds = new Set(sessionScores.map((s) => s.id));
@@ -987,7 +1002,13 @@ export default function PracticeStudio({
   );
 
   return (
-    <div className="mx-auto flex max-w-[1440px] flex-col gap-3">
+    <div
+      className={
+        showSettings
+          ? 'mx-auto flex w-full max-w-[1440px] flex-col gap-3'
+          : 'mx-auto flex h-full w-full max-w-[1440px] flex-1 min-h-0 flex-col gap-2 overflow-hidden'
+      }
+    >
       {showSettings ? (
         <section className={`rounded-[20px] border p-5 ${cardSurface}`}>
           <div className={`mb-4 flex flex-wrap items-center justify-between gap-2 border-b pb-3 ${hairlineBorder}`}>
@@ -1500,27 +1521,27 @@ export default function PracticeStudio({
       ) : viewActive ? (
         <>
           <div
-            className={`flex flex-wrap items-center justify-between gap-3 rounded-[20px] border p-2 ${cardSurface}`}
+            className={`practice-transport shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-[16px] border p-1.5 sm:p-2 ${cardSurface}`}
           >
-            <div className="flex min-w-0 flex-1 items-center gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
               <button
                 type="button"
                 disabled={!score}
                 onClick={togglePlay}
                 aria-label={practiceState.running ? 'Pause' : 'Play'}
-                className={`inline-flex h-14 w-14 shrink-0 items-center justify-center rounded-full transition-colors duration-150 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 ${accentFill}`}
+                className={`inline-flex h-11 w-11 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-full transition-colors duration-150 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 ${accentFill}`}
               >
                 {practiceState.running ? (
-                  <Pause className="h-6 w-6 fill-current" strokeWidth={1.5} />
+                  <Pause className="h-5 w-5 sm:h-6 sm:w-6 fill-current" strokeWidth={1.5} />
                 ) : (
-                  <Play className="h-6 w-6 fill-current" strokeWidth={1.5} />
+                  <Play className="h-5 w-5 sm:h-6 sm:w-6 fill-current" strokeWidth={1.5} />
                 )}
               </button>
 
               {score ? (
-                <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                   <div
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[12px] ${
+                    className={`flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center overflow-hidden rounded-[12px] ${
                       darkMode ? 'bg-[#2a2430]' : 'bg-[#f6ebe6]'
                     }`}
                   >
@@ -1545,10 +1566,10 @@ export default function PracticeStudio({
                       <Music2 className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
                     )}
                   </div>
-                  <span className="truncate text-[15px] font-semibold">{score.title}</span>
+                  <span className="truncate text-[14px] sm:text-[15px] font-semibold">{score.title}</span>
                 </div>
               ) : (
-                <span className="truncate text-[15px] font-semibold">Ready to play</span>
+                <span className="truncate text-[14px] sm:text-[15px] font-semibold">Ready to play</span>
               )}
 
               <button
@@ -1557,7 +1578,7 @@ export default function PracticeStudio({
                 onClick={handleRestart}
                 title="Start song over"
                 aria-label="Restart song"
-                className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 ${controlBtn}`}
+                className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 ${controlBtn}`}
               >
                 <RotateCcw className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
               </button>
@@ -1620,18 +1641,18 @@ export default function PracticeStudio({
                 <button
                   type="button"
                   onClick={() => handleManualRangeModeChange('auto')}
-                  className={`inline-flex h-10 shrink-0 items-center gap-2 rounded-[12px] border px-3 text-[13px] font-medium transition-colors duration-150 ${controlBtn}`}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[12px] border px-2.5 text-xs font-medium transition-colors duration-150 ${controlBtn}`}
                 >
-                  <Maximize2 className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
+                  <Maximize2 className={`h-3.5 w-3.5 ${secondaryText}`} strokeWidth={1.5} />
                   <span>Fit song</span>
                 </button>
               ) : showBiggerKeys ? (
                 <button
                   type="button"
                   onClick={() => handleManualRangeModeChange('compact')}
-                  className={`inline-flex h-10 shrink-0 items-center gap-2 rounded-[12px] border px-3 text-[13px] font-medium transition-colors duration-150 ${controlBtn}`}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[12px] border px-2.5 text-xs font-medium transition-colors duration-150 ${controlBtn}`}
                 >
-                  <Minimize2 className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
+                  <Minimize2 className={`h-3.5 w-3.5 ${secondaryText}`} strokeWidth={1.5} />
                   <span>Bigger keys</span>
                 </button>
               ) : null}
@@ -1640,36 +1661,40 @@ export default function PracticeStudio({
 
           {score ? (
             <div
-              className={`flex flex-wrap items-center justify-between gap-3 rounded-[16px] border px-4 py-3 ${cardSurface}`}
+              className={`practice-cue h-11 sm:h-12 shrink-0 flex flex-nowrap items-center justify-between gap-2 overflow-hidden rounded-[14px] border px-3 ${cardSurface}`}
             >
-              <div className="flex min-w-0 flex-1 items-center gap-3">
-                {kidPrompt.targetNote && !practiceState.finished && practiceState.mode !== 'listen' ? (
-                  <span
-                    style={{
-                      backgroundColor: kidPrompt.targetNote.bg,
-                      color: kidPrompt.targetNote.text,
-                    }}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ring-2 ring-white"
-                  >
-                    {kidPrompt.targetNote.letter}
-                  </span>
-                ) : practiceState.finished ? (
-                  <CheckCircle2 className={`h-4 w-4 shrink-0 ${positiveText}`} strokeWidth={1.5} />
-                ) : (
-                  <Music2 className={`h-4 w-4 shrink-0 ${secondaryText}`} strokeWidth={1.5} />
-                )}
+              <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center">
+                  {kidPrompt.targetNote && !practiceState.finished && practiceState.mode !== 'listen' ? (
+                    <span
+                      style={{
+                        backgroundColor: kidPrompt.targetNote.bg,
+                        color: kidPrompt.targetNote.text,
+                      }}
+                      className="flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold ring-2 ring-white"
+                    >
+                      {kidPrompt.targetNote.letter}
+                    </span>
+                  ) : practiceState.finished ? (
+                    <CheckCircle2 className={`h-4 w-4 ${positiveText}`} strokeWidth={1.5} />
+                  ) : (
+                    <Music2 className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
+                  )}
+                </span>
 
-                <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <span className="text-[15px] font-semibold">{kidPrompt.headline}</span>
+                <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden whitespace-nowrap">
+                  <span className="truncate text-[14px] sm:text-[15px] font-semibold leading-none">
+                    {kidPrompt.headline}
+                  </span>
                   {kidPrompt.cheerBadge ? (
-                    <span className={`text-[13px] font-medium ${positiveText}`}>
+                    <span className={`hidden md:inline shrink-0 text-[13px] font-medium leading-none ${positiveText}`}>
                       {kidPrompt.cheerBadge}
                     </span>
                   ) : null}
                   {practiceState.stats.streak >= 3 && !practiceState.finished && practiceState.mode !== 'listen' ? (
                     <span
                       key={`cue-combo-${lastJudgement?.token ?? practiceState.stats.streak}`}
-                      className={`combo-pop inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[12px] font-semibold tabular-nums ${
+                      className={`combo-pop shrink-0 inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[12px] font-semibold tabular-nums ${
                         darkMode
                           ? 'border-[#f06595]/35 bg-[#f06595]/10 text-[#f06595]'
                           : 'border-[#d6336c]/25 bg-[#d6336c]/10 text-[#d6336c]'
@@ -1684,7 +1709,10 @@ export default function PracticeStudio({
                 </div>
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5" aria-label="Song progress">
+              <div
+                className="flex min-w-0 max-w-[42%] sm:max-w-[48%] flex-nowrap items-center justify-end gap-1 overflow-hidden"
+                aria-label="Song progress"
+              >
                 {seedWindow.map((chord) => {
                   const hitNote = chord.notes.find(
                     (n) => practiceState.grades[n.id]?.status === 'hit',
@@ -1714,92 +1742,9 @@ export default function PracticeStudio({
             </div>
           ) : null}
 
-          {score && practiceState.finished ? (
-            <div className={`flex flex-col gap-4 rounded-[20px] border p-5 ${cardSurface}`}>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="text-[18px] font-semibold">You played {score.title}</p>
-                  <p className={`mt-1 text-sm ${secondaryText}`}>{kidPrompt.headline}</p>
-                </div>
-                {totalAttempts > 0 && practiceState.mode !== 'listen' ? (
-                  <span
-                    className={`inline-flex h-9 items-center gap-1.5 rounded-[12px] border px-3 font-mono text-sm font-semibold tabular-nums ${
-                      darkMode
-                        ? 'border-[#f06595]/40 bg-[#f06595]/15 text-[#f06595]'
-                        : 'border-[#d6336c]/30 bg-[#d6336c]/10 text-[#d6336c]'
-                    }`}
-                  >
-                    Rank {computeSongRank(accuracyPct)}
-                  </span>
-                ) : null}
-              </div>
-
-              {gardenFlowers.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {gardenFlowers.map((flower, idx) => (
-                    <ChromaFlower
-                      key={flower.id}
-                      color={flower.color}
-                      size={20}
-                      className="animate-garden-grow shrink-0"
-                      style={{ animationDelay: `${(idx % 6) * 40}ms` }}
-                    />
-                  ))}
-                </div>
-              ) : null}
-
-              <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs tabular-nums ${mutedText}`}>
-                <span>
-                  {practiceState.stats.hits}/{Math.max(1, practiceState.chords.length)} notes
-                </span>
-                <span>Score {scorePoints.toLocaleString()}</span>
-                <span>Accuracy {totalAttempts > 0 ? `${accuracyPct}%` : '—'}</span>
-                <span>
-                  Avg offset{' '}
-                  {practiceState.stats.offsetsMs.length > 0
-                    ? `${avgOffsetMs >= 0 ? '+' : ''}${avgOffsetMs} ms`
-                    : '—'}
-                </span>
-                <span>Best streak {practiceState.stats.bestStreak}</span>
-                <span>
-                  Hardest measure {hardestMeasure !== null ? `Bar ${hardestMeasure}` : 'None'}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleRestart}
-                  className={`inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[13px] font-medium transition-colors duration-150 active:scale-[0.97] ${accentFill}`}
-                >
-                  <RotateCcw className="h-4 w-4" strokeWidth={1.5} />
-                  <span>Play again</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onGoToLibrary}
-                  className={`inline-flex h-10 items-center gap-2 rounded-[12px] border px-4 text-[13px] font-medium transition-colors duration-150 ${controlBtn}`}
-                >
-                  <Library className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
-                  <span>Choose a song</span>
-                </button>
-                {hardestMeasure !== null ? (
-                  <button
-                    type="button"
-                    onClick={handleDrillHardest}
-                    className={`inline-flex h-10 items-center gap-2 rounded-[12px] border px-4 text-[13px] font-medium transition-colors duration-150 ${controlBtn}`}
-                  >
-                    <Repeat className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
-                    <span>Drill bar {hardestMeasure}</span>
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
           {!score ? (
-            <>
-              <div className={`flex flex-col items-center justify-center rounded-[20px] border px-6 py-12 text-center ${cardSurface}`}>
+            <div className="flex flex-1 min-h-0 flex-col justify-between gap-2 overflow-hidden">
+              <div className={`flex flex-1 min-h-0 flex-col items-center justify-center rounded-[20px] border px-6 py-6 text-center ${cardSurface}`}>
                 <h2 className="text-xl font-semibold">Ready at the bench</h2>
                 <p className={`mt-2 max-w-md text-xs leading-relaxed ${mutedText}`}>
                   Pick a starter song, open a saved score, or load the bundled sample piece
@@ -1830,63 +1775,168 @@ export default function PracticeStudio({
               </div>
 
               {renderKeyboard(false)}
-            </>
+            </div>
           ) : (
-            <div className="flex flex-col gap-3">
-              {viewLayout === 'notation' || viewLayout === 'combined' ? (
-                <GrandStaff
-                  score={score}
-                  events={filteredEvents}
-                  grades={practiceState.grades}
-                  loop={practiceState.loop}
-                  getLiveBeat={getLiveBeat}
-                  onSeekBeat={handleSeekBeat}
-                  onPreviewPitch={handlePreviewPitch}
-                  darkMode={darkMode}
-                  colorMode={colorMode}
-                />
-              ) : null}
-
-              {viewLayout === 'falling' || viewLayout === 'combined' ? (
-                <div className={`flex flex-col overflow-hidden rounded-[20px] border ${hairlineBorder}`}>
-                  <div
-                    className={
-                      viewLayout === 'combined'
-                        ? 'h-36 sm:h-48 lg:h-56'
-                        : 'kid-falling-stage h-[44dvh] min-h-[270px] max-h-[500px]'
-                    }
-                  >
-                    <FallingNotesCanvas
+            <div className="relative flex flex-1 min-h-0 flex-col gap-2 overflow-hidden">
+              {viewLayout === 'notation' ? (
+                <>
+                  <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+                    <GrandStaff
+                      score={score}
                       events={filteredEvents}
-                      layout={pianoLayout}
-                      timeSignatures={score.timeSignatures}
-                      defaultBeatsPerMeasure={defaultBeatsPerMeasure}
                       grades={practiceState.grades}
+                      loop={practiceState.loop}
                       getLiveBeat={getLiveBeat}
+                      onSeekBeat={handleSeekBeat}
+                      onPreviewPitch={handlePreviewPitch}
                       darkMode={darkMode}
                       colorMode={colorMode}
-                      onColorModeChange={setColorMode}
-                      flushBottom
-                      hideToolbar={colorMode === 'rainbow'}
-                      canShiftOctave={rangeMode === 'kid' || rangeMode === 'compact'}
-                      octaveShift={octaveShift}
-                      onOctaveShift={shiftOctave}
-                      expectedPitches={expectedPitches}
-                      playfulMode={colorMode === 'rainbow'}
-                      lookaheadOverride={tempoScale <= 0.7 ? 8 : 6}
-                      streak={practiceState.stats.streak}
-                      bestStreak={practiceState.stats.bestStreak}
-                      scorePoints={scorePoints}
-                      lastJudgement={lastJudgement}
-                      milestoneText={milestoneToast}
+                      compact={true}
                     />
                   </div>
-
-                  {renderKeyboard(true)}
-                </div>
+                  {renderKeyboard(false)}
+                </>
               ) : (
-                renderKeyboard(false)
+                <>
+                  {viewLayout === 'combined' ? (
+                    <div className="flex shrink-0 h-[34%] min-h-0 flex-col overflow-hidden">
+                      <GrandStaff
+                        score={score}
+                        events={filteredEvents}
+                        grades={practiceState.grades}
+                        loop={practiceState.loop}
+                        getLiveBeat={getLiveBeat}
+                        onSeekBeat={handleSeekBeat}
+                        onPreviewPitch={handlePreviewPitch}
+                        darkMode={darkMode}
+                        colorMode={colorMode}
+                        compact={true}
+                      />
+                    </div>
+                  ) : null}
+
+                  <div className={`flex flex-1 min-h-0 flex-col overflow-hidden rounded-[16px] sm:rounded-[20px] border ${hairlineBorder}`}>
+                    <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden">
+                      <FallingNotesCanvas
+                        holdTrails={holdTrails.current}
+                        events={filteredEvents}
+                        layout={pianoLayout}
+                        timeSignatures={score.timeSignatures}
+                        defaultBeatsPerMeasure={defaultBeatsPerMeasure}
+                        grades={practiceState.grades}
+                        getLiveBeat={getLiveBeat}
+                        darkMode={darkMode}
+                        colorMode={colorMode}
+                        onColorModeChange={setColorMode}
+                        flushBottom
+                        hideToolbar={colorMode === 'rainbow'}
+                        canShiftOctave={rangeMode === 'kid' || rangeMode === 'compact'}
+                        octaveShift={octaveShift}
+                        onOctaveShift={shiftOctave}
+                        expectedPitches={expectedPitches}
+                        playfulMode={colorMode === 'rainbow'}
+                        lookaheadOverride={tempoScale <= 0.7 ? 8 : 6}
+                        streak={practiceState.stats.streak}
+                        bestStreak={practiceState.stats.bestStreak}
+                        scorePoints={scorePoints}
+                        lastJudgement={lastJudgement}
+                        milestoneText={milestoneToast}
+                      />
+                    </div>
+
+                    {renderKeyboard(true)}
+                  </div>
+                </>
               )}
+
+              {practiceState.finished ? (
+                <div
+                  className={`absolute inset-0 z-20 flex items-center justify-center rounded-[16px] p-3 backdrop-blur-[2px] ${
+                    darkMode ? 'bg-[#17131a]/60' : 'bg-[#fbf5f1]/60'
+                  }`}
+                >
+                  <div className={`flex max-h-full w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-[20px] border p-5 ${cardSurface}`}>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="text-[18px] font-semibold">You played {score.title}</p>
+                        <p className={`mt-1 text-sm ${secondaryText}`}>{kidPrompt.headline}</p>
+                      </div>
+                      {totalAttempts > 0 && practiceState.mode !== 'listen' ? (
+                        <span
+                          className={`inline-flex h-9 items-center gap-1.5 rounded-[12px] border px-3 font-mono text-sm font-semibold tabular-nums ${
+                            darkMode
+                              ? 'border-[#f06595]/40 bg-[#f06595]/15 text-[#f06595]'
+                              : 'border-[#d6336c]/30 bg-[#d6336c]/10 text-[#d6336c]'
+                          }`}
+                        >
+                          Rank {computeSongRank(accuracyPct)}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {gardenFlowers.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {gardenFlowers.map((flower, idx) => (
+                          <ChromaFlower
+                            key={flower.id}
+                            color={flower.color}
+                            size={20}
+                            className="animate-garden-grow shrink-0"
+                            style={{ animationDelay: `${(idx % 6) * 40}ms` }}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
+
+                    <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs tabular-nums ${mutedText}`}>
+                      <span>
+                        {practiceState.stats.hits}/{Math.max(1, practiceState.chords.length)} notes
+                      </span>
+                      <span>Score {scorePoints.toLocaleString()}</span>
+                      <span>Accuracy {totalAttempts > 0 ? `${accuracyPct}%` : 'N/A'}</span>
+                      <span>
+                        Avg offset{' '}
+                        {practiceState.stats.offsetsMs.length > 0
+                          ? `${avgOffsetMs >= 0 ? '+' : ''}${avgOffsetMs} ms`
+                          : 'N/A'}
+                      </span>
+                      <span>Best streak {practiceState.stats.bestStreak}</span>
+                      <span>
+                        Hardest measure {hardestMeasure !== null ? `Bar ${hardestMeasure}` : 'None'}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRestart}
+                        className={`inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[13px] font-medium transition-colors duration-150 active:scale-[0.97] ${accentFill}`}
+                      >
+                        <RotateCcw className="h-4 w-4" strokeWidth={1.5} />
+                        <span>Play again</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onGoToLibrary}
+                        className={`inline-flex h-10 items-center gap-2 rounded-[12px] border px-4 text-[13px] font-medium transition-colors duration-150 ${controlBtn}`}
+                      >
+                        <Library className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
+                        <span>Choose a song</span>
+                      </button>
+                      {hardestMeasure !== null ? (
+                        <button
+                          type="button"
+                          onClick={handleDrillHardest}
+                          className={`inline-flex h-10 items-center gap-2 rounded-[12px] border px-4 text-[13px] font-medium transition-colors duration-150 ${controlBtn}`}
+                        >
+                          <Repeat className={`h-4 w-4 ${secondaryText}`} strokeWidth={1.5} />
+                          <span>Drill bar {hardestMeasure}</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
         </>

@@ -30,6 +30,7 @@ export interface GrandStaffProps {
   onPreviewPitch?: (pitch: number) => void;
   darkMode: boolean;
   colorMode?: ColorMode;
+  compact?: boolean;
 }
 
 interface MeasureSpan {
@@ -255,6 +256,7 @@ export function GrandStaff({
   onPreviewPitch,
   darkMode: _studioDarkMode,
   colorMode = 'hands',
+  compact = false,
 }: GrandStaffProps) {
   const fadeGradId = useId();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -265,6 +267,8 @@ export function GrandStaff({
   const dragPointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const scrollRafPendingRef = useRef<number>(0);
 
+  const [staffScale, setStaffScale] = useState(1);
+  const staffScaleRef = useRef(1);
   const [paperMode, setPaperMode] = useState(true);
   const [showNoteNames, setShowNoteNames] = useState(false);
   const [zoom, setZoom] = useState(1.0);
@@ -300,8 +304,8 @@ export function GrandStaff({
     const el = scrollContainerRef.current;
     if (!el) return;
     const next = quantizeWindow(
-      el.scrollLeft,
-      el.clientWidth,
+      el.scrollLeft / staffScaleRef.current,
+      el.clientWidth / staffScaleRef.current,
       leftMargin,
       stickyWidth,
       totalBeats,
@@ -319,11 +323,17 @@ export function GrandStaff({
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    syncVisibleWindow();
-    const observer = new ResizeObserver(syncVisibleWindow);
+    const fitStaff = () => {
+      const scale = compact ? Math.max(0.01, Math.min(1, el.clientHeight / SVG_HEIGHT)) : 1;
+      staffScaleRef.current = scale;
+      setStaffScale(scale);
+      syncVisibleWindow();
+    };
+    fitStaff();
+    const observer = new ResizeObserver(fitStaff);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [syncVisibleWindow]);
+  }, [compact, syncVisibleWindow]);
 
   const handleScroll = useCallback(() => {
     if (scrollRafPendingRef.current) return;
@@ -375,12 +385,12 @@ export function GrandStaff({
 
       const container = scrollContainerRef.current;
       if (container && performance.now() >= pauseAutoFollowUntilRef.current) {
-        const sticky = stickyWidthRef.current;
+        const sticky = stickyWidthRef.current * staffScaleRef.current;
         const viewportW = Math.max(120, container.clientWidth - sticky);
         const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
         const targetScroll = Math.max(
           0,
-          Math.min(maxScroll, px - sticky - viewportW * 0.20),
+          Math.min(maxScroll, px * staffScaleRef.current - sticky - viewportW * 0.20),
         );
         const diff = targetScroll - container.scrollLeft;
         if (Math.abs(diff) <= 40) {
@@ -609,7 +619,7 @@ export function GrandStaff({
         if (dx * dx + dy * dy > 25) return;
       }
       const rect = e.currentTarget.getBoundingClientRect();
-      const x = e.clientX - rect.left;
+      const x = (e.clientX - rect.left) / staffScaleRef.current;
       const beat = Math.max(0, Math.min(totalBeats, (x - leftMargin) / beatPx));
       onSeekBeat(beat);
     },
@@ -646,6 +656,7 @@ export function GrandStaff({
     <div
       className={[
         'w-full overflow-hidden rounded-2xl border shadow-inner transition-colors',
+        compact ? 'flex flex-1 h-full min-h-0 flex-col' : '',
         paperMode
           ? 'border-stone-300/90 bg-[#faf7f0] text-stone-800'
           : 'border-stone-800 bg-[#1c1917] text-stone-200',
@@ -653,7 +664,7 @@ export function GrandStaff({
     >
       <div
         className={[
-          'flex h-8 items-center justify-between gap-2 border-b px-3 text-[11px]',
+          'flex h-8 shrink-0 items-center justify-between gap-2 border-b px-3 text-[11px]',
           paperMode
             ? 'border-stone-300/75 bg-[#f3efe6] text-stone-700'
             : 'border-stone-800 bg-stone-900 text-stone-300',
@@ -735,9 +746,13 @@ export function GrandStaff({
           pauseAutoFollow();
         }}
         style={{ scrollBehavior: 'auto' }}
-        className="w-full overflow-x-auto overscroll-x-contain touch-pan-x"
+        className={
+          compact
+            ? 'w-full min-h-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain touch-pan-x'
+            : 'w-full overflow-x-auto overscroll-x-contain touch-pan-x'
+        }
       >
-        <div className="relative" style={{ width: svgWidth, height: SVG_HEIGHT }}>
+        <div className="relative" style={{ width: svgWidth, height: SVG_HEIGHT, zoom: staffScale }}>
           <svg
             width={svgWidth}
             height={SVG_HEIGHT}

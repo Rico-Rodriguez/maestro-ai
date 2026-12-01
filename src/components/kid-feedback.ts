@@ -13,6 +13,13 @@ export interface KidPrompt {
   progressRatio: number;
 }
 
+export function computeSeedWindowLimit(viewportWidth: number): number {
+  if (viewportWidth < 420) return 8;
+  if (viewportWidth < 640) return 12;
+  if (viewportWidth < 1024) return 18;
+  return 24;
+}
+
 const CHEER_BADGES = ['Lovely', 'Pretty', 'Yes', 'Beautiful'] as const;
 
 export function deriveKidPrompt(
