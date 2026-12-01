@@ -4,10 +4,12 @@ export function MelodyStars({
   stars,
   size = 14,
   darkMode,
+  animated = false,
 }: {
   stars: 1 | 2 | 3;
   size?: number;
   darkMode: boolean;
+  animated?: boolean;
 }) {
   const emptyStroke = darkMode ? '#52475a' : '#d6c8c1';
   const emptyFill = darkMode ? '#2a2430' : '#f6ebe6';
@@ -19,6 +21,7 @@ export function MelodyStars({
     >
       {[1, 2, 3].map((slot) => {
         const lit = slot <= stars;
+        const pop = animated && lit;
         return (
           <svg
             key={slot}
@@ -26,7 +29,8 @@ export function MelodyStars({
             width={size}
             height={size}
             aria-hidden="true"
-            className="shrink-0"
+            className={pop ? 'shrink-0 animate-star-pop' : 'shrink-0'}
+            style={pop ? { animationDelay: `${(slot - 1) * 120}ms` } : undefined}
           >
             <polygon
               points="12 2.4 14.95 8.38 21.55 9.34 16.77 14 17.9 20.57 12 17.46 6.1 20.57 7.23 14 2.45 9.34 9.05 8.38 12 2.4"

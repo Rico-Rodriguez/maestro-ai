@@ -228,3 +228,190 @@ test('loadPassportState and savePassportState handle missing, throwing, and corr
     }
   }
 });
+
+test('buildRecitalSummary auto-stamps charms, tracks personal bests, and tailors performance feedback', async () => {
+  const {
+    PASSPORT_CHARMS,
+    buildRecitalSummary,
+    createDefaultPassportState,
+    stampPassportCharm,
+  } = await loadPassportModule();
+
+  const mon = new Date(2026, 10, 30, 18, 0, 0);
+  const tue = new Date(2026, 11, 1, 18, 0, 0);
+
+  // First finish: auto-stamps charm immediately and reports isNewCharm: true
+  const initial = createDefaultPassportState(mon);
+  const encoreRes = buildRecitalSummary(
+    initial,
+    {
+      songId: 'toddler:twinkle',
+      accuracyPct: 97,
+      bestStreak: 24,
+      mode: 'wait',
+      viewLayout: 'falling',
+      handFilter: 'R',
+      pitchSpanSemitones: 12,
+      hadLongHold: false,
+    },
+    mon,
+  );
+  assert.equal(encoreRes.summary.starsEarned, 3);
+  assert.equal(encoreRes.summary.stampedCharmId, 'encore');
+  assert.equal(typeof encoreRes.state.charms.encore, 'number');
+  assert.equal(encoreRes.summary.isNewCharm, true);
+  assert.equal(encoreRes.summary.isNewBestAccuracy, false);
+  assert.equal(encoreRes.summary.previousBestAccuracy, null);
+  assert.equal(encoreRes.summary.litDaysCount, 1);
+  assert.equal(encoreRes.summary.earnedCharmsCount, 1);
+  assert.equal(encoreRes.summary.headline, 'Concert ready');
+  assert.equal(encoreRes.summary.subline, 'Clean phrasing with 24 notes in a row');
+
+  // Repeat finish when all charms already exist: reports isNewCharm: false
+  let allCharmsState = encoreRes.state;
+  for (const charm of PASSPORT_CHARMS) {
+    allCharmsState = stampPassportCharm(allCharmsState, charm.id, mon);
+  }
+  const repeatRes = buildRecitalSummary(
+    allCharmsState,
+    {
+      songId: 'toddler:twinkle',
+      accuracyPct: 96,
+      bestStreak: 20,
+      mode: 'wait',
+      viewLayout: 'falling',
+      handFilter: 'R',
+      pitchSpanSemitones: 12,
+      hadLongHold: false,
+    },
+    tue,
+  );
+  assert.equal(repeatRes.summary.stampedCharmId, 'encore');
+  assert.equal(repeatRes.summary.isNewCharm, false);
+  assert.equal(repeatRes.summary.earnedCharmsCount, 8);
+  assert.equal(repeatRes.summary.litDaysCount, 2);
+
+  // Improved accuracy over stored mastery reports isNewBestAccuracy + previousBestAccuracy
+  const firstRun = buildRecitalSummary(
+    createDefaultPassportState(mon),
+    {
+      songId: 'toddler:mary',
+      accuracyPct: 78,
+      bestStreak: 8,
+      mode: 'wait',
+      viewLayout: 'falling',
+      handFilter: 'R',
+      pitchSpanSemitones: 7,
+      hadLongHold: false,
+    },
+    mon,
+  );
+  assert.equal(firstRun.summary.headline, 'Good run through the song');
+  assert.equal(firstRun.summary.starsEarned, 1);
+
+  const improvedRun = buildRecitalSummary(
+    firstRun.state,
+    {
+      songId: 'toddler:mary',
+      accuracyPct: 91,
+      bestStreak: 14,
+      mode: 'wait',
+      viewLayout: 'falling',
+      handFilter: 'BOTH',
+      pitchSpanSemitones: 7,
+      hadLongHold: false,
+    },
+    tue,
+  );
+  assert.equal(improvedRun.summary.isNewBestAccuracy, true);
+  assert.equal(improvedRun.summary.previousBestAccuracy, 78);
+  assert.equal(improvedRun.summary.headline, 'New personal best');
+  assert.equal(improvedRun.summary.subline, 'Up from 78% to 91%');
+
+  // Sheet music star
+  const sheetRes = buildRecitalSummary(
+    createDefaultPassportState(mon),
+    {
+      songId: 'classical:bach',
+      accuracyPct: 96,
+      bestStreak: 12,
+      mode: 'wait',
+      viewLayout: 'notation',
+      handFilter: 'R',
+      pitchSpanSemitones: 12,
+      hadLongHold: false,
+    },
+    mon,
+  );
+  assert.equal(sheetRes.summary.headline, 'Sheet music star');
+  assert.equal(sheetRes.summary.stampedCharmId, 'reader');
+
+  // Right on the beat
+  const tempoRes = buildRecitalSummary(
+    createDefaultPassportState(mon),
+    {
+      songId: 'classical:ode',
+      accuracyPct: 95,
+      bestStreak: 10,
+      mode: 'tempo',
+      viewLayout: 'falling',
+      handFilter: 'R',
+      pitchSpanSemitones: 10,
+      hadLongHold: false,
+    },
+    mon,
+  );
+  assert.equal(tempoRes.summary.headline, 'Right on the beat');
+  assert.equal(tempoRes.summary.stampedCharmId, 'tempo');
+
+  // Smooth control across both hands
+  const bothHandsRes = buildRecitalSummary(
+    createDefaultPassportState(mon),
+    {
+      songId: 'classical:minuet',
+      accuracyPct: 88,
+      bestStreak: 11,
+      mode: 'wait',
+      viewLayout: 'falling',
+      handFilter: 'BOTH',
+      pitchSpanSemitones: 18,
+      hadLongHold: false,
+    },
+    mon,
+  );
+  assert.equal(bothHandsRes.summary.headline, 'Smooth control across both hands');
+  assert.equal(bothHandsRes.summary.stampedCharmId, 'hands');
+
+  // Clean phrasing from start to finish & Smooth playing
+  const threeStarRes = buildRecitalSummary(
+    createDefaultPassportState(mon),
+    {
+      songId: 'toddler:row',
+      accuracyPct: 98,
+      bestStreak: 10,
+      mode: 'wait',
+      viewLayout: 'falling',
+      handFilter: 'R',
+      pitchSpanSemitones: 9,
+      hadLongHold: false,
+    },
+    mon,
+  );
+  assert.equal(threeStarRes.summary.headline, 'Clean phrasing from start to finish');
+
+  const twoStarRes = buildRecitalSummary(
+    createDefaultPassportState(mon),
+    {
+      songId: 'toddler:hotcross',
+      accuracyPct: 85,
+      bestStreak: 6,
+      mode: 'wait',
+      viewLayout: 'falling',
+      handFilter: 'R',
+      pitchSpanSemitones: 5,
+      hadLongHold: false,
+    },
+    mon,
+  );
+  assert.equal(twoStarRes.summary.headline, 'Smooth playing');
+});
