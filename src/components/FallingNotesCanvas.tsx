@@ -6,6 +6,7 @@ import {
   multiplierForStreak,
   RIBBON_DISSOLVE_MS,
   RIBBON_HOLD_MIN_BEATS,
+  stageIntensityForStreak,
   type HitJudgement,
 } from '../practice/groove';
 import {
@@ -49,6 +50,7 @@ export interface FallingNotesCanvasProps {
   scorePoints?: number;
   lastJudgement?: { text: HitJudgement; token: number } | null;
   milestoneText?: { text: string; token: number } | null;
+  phraseSweepToken?: number;
 }
 
 interface MeasureLine {
@@ -105,6 +107,25 @@ interface StarSpark {
   color: string;
 }
 
+interface StageStar {
+  nx: number;
+  ny: number;
+  r: number;
+  phase: number;
+  speed: number;
+}
+
+interface StageFirefly {
+  x: number;
+  y: number;
+  vy: number;
+  r: number;
+  phase: number;
+  swayAmp: number;
+  age: number;
+  duration: number;
+}
+
 interface DrawableBar {
   ev: NoteEvent;
   barX: number;
@@ -122,9 +143,24 @@ const FLUSH_STRIKE_OFFSET_PX = 2;
 const NOTE_TOP_GAP_PX = 2.5;
 const MAX_PETALS = 60;
 const MAX_STAR_SPARKS = 140;
+const MAX_FIREFLIES = 24;
 const PETAL_GRAVITY = 140;
 const SPARK_GRAVITY = 120;
 const OCTAVE_WATERMARKS = new Set(['C2', 'C3', 'C4', 'C5', 'C6']);
+
+const STAGE_STARS: readonly StageStar[] = Array.from({ length: 38 }, (_, i) => {
+  const frac = (seed: number) => {
+    const v = Math.sin((i + 1) * seed) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  return {
+    nx: 0.03 + frac(12.9898) * 0.94,
+    ny: 0.04 + frac(78.233) * 0.56,
+    r: 0.9 + frac(39.346) * 1.3,
+    phase: frac(93.989) * Math.PI * 2,
+    speed: 1.4 + frac(45.164) * 2.1,
+  };
+});
 
 function hexToRgba(hex: string, alpha: number): string {
   const clamped = Math.max(0, Math.min(1, alpha));
@@ -331,6 +367,7 @@ export function FallingNotesCanvas({
   scorePoints = 0,
   lastJudgement = null,
   milestoneText = null,
+  phraseSweepToken = 0,
 }: FallingNotesCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -382,6 +419,7 @@ export function FallingNotesCanvas({
     scorePoints,
     lastJudgement,
     milestoneText,
+    phraseSweepToken,
   });
   stateRef.current = {
     indexedEvents,
@@ -404,6 +442,7 @@ export function FallingNotesCanvas({
     scorePoints,
     lastJudgement,
     milestoneText,
+    phraseSweepToken,
   };
 
   useEffect(() => {
@@ -447,6 +486,7 @@ export function FallingNotesCanvas({
     const starSparks: StarSpark[] = [];
     const shockwaves: ShockwaveRing[] = [];
     const judgementStamps: JudgementStamp[] = [];
+    const fireflies: StageFirefly[] = [];
     const celebratedHitIds = new Set<string>();
     const completedHoldIds = new Set<string>();
     const beamAlpha = new Map<number, number>();
@@ -461,6 +501,10 @@ export function FallingNotesCanvas({
     let lastJudgementToken = 0;
     let lastMilestoneToken = 0;
     let activeMilestone: { text: string; age: number; duration: number } | null = null;
+    let stageIntensity = 0;
+    let fireflySpawnAcc = 0;
+    let lastPhraseSweepToken = 0;
+    let phraseSweepProgress = -1;
 
     const spawnBloom = (x: number, y: number, color: string, maxScale: number) => {
       blooms.push({
@@ -547,6 +591,7 @@ export function FallingNotesCanvas({
           streak: activeStreak,
           lastJudgement: activeLastJudgement,
           milestoneText: activeMilestoneText,
+          phraseSweepToken: activePhraseSweepToken,
         } = stateRef.current;
 
         const activeMultiplier = multiplierForStreak(activeStreak);
@@ -563,6 +608,10 @@ export function FallingNotesCanvas({
           shockwaves.length = 0;
           starSparks.length = 0;
           judgementStamps.length = 0;
+          fireflies.length = 0;
+          fireflySpawnAcc = 0;
+          phraseSweepProgress = -1;
+          lastPhraseSweepToken = activePhraseSweepToken;
           activeMilestone = null;
           strikeFlashRemaining = 0;
           comboPopRemaining = 0;
@@ -587,6 +636,132 @@ export function FallingNotesCanvas({
         bgGrad.addColorStop(1, isDark ? '#1f1a22' : '#fbf7f2');
         ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, width, height);
+
+        const targetStageIntensity = stageIntensityForStreak(activeStreak);
+        stageIntensity += (targetStageIntensity - stageIntensity) * Math.min(1, dt * 2.4);
+
+        if (stageIntensity > 0.15) {
+          const starFade = Math.min(1, (stageIntensity - 0.15) / 0.19);
+          const starMaxAlpha = (isDark ? 0.68 : 0.28) * starFade;
+          const starColor = isDark ? '#fff6d6' : '#d97706';
+          ctx.save();
+          ctx.fillStyle = starColor;
+          for (let i = 0; i < STAGE_STARS.length; i += 1) {
+            const s = STAGE_STARS[i];
+            const twinkle = 0.42 + 0.58 * Math.sin(nowMs * 0.001 * s.speed + s.phase);
+            ctx.globalAlpha = starMaxAlpha * twinkle;
+            ctx.beginPath();
+            ctx.arc(s.nx * width, s.ny * strikeY, s.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        if (stageIntensity > 0.5) {
+          const auroraFade = Math.min(1, (stageIntensity - 0.5) / 0.17);
+          const auroraAlpha = (isDark ? 0.22 : 0.13) * auroraFade;
+          const tSec = nowMs * 0.001;
+          const auroraGrad = ctx.createLinearGradient(0, 0, width, 0);
+          auroraGrad.addColorStop(0, '#f472b6');
+          auroraGrad.addColorStop(0.5, '#38bdf8');
+          auroraGrad.addColorStop(1, '#fbbf24');
+          ctx.save();
+          ctx.fillStyle = auroraGrad;
+          const bandHeights = [52, 36] as const;
+          const bandWeights = [0.45, 0.55] as const;
+          for (let b = 0; b < bandHeights.length; b += 1) {
+            const maxY = Math.min(bandHeights[b], strikeY);
+            ctx.globalAlpha = auroraAlpha * bandWeights[b];
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(width, 0);
+            const steps = Math.max(12, Math.ceil(width / 28));
+            for (let s = steps; s >= 0; s -= 1) {
+              const x = (s / steps) * width;
+              const wave =
+                Math.sin(x * 0.012 + tSec * 0.9 + b * 0.8) * 7 +
+                Math.cos(x * 0.024 - tSec * 0.65) * 4;
+              const y = Math.max(8, Math.min(maxY, maxY * 0.72 + wave));
+              ctx.lineTo(x, y);
+            }
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        if (activeMultiplier >= 4) {
+          fireflySpawnAcc += dt;
+          while (fireflySpawnAcc >= 0.16 && fireflies.length < MAX_FIREFLIES) {
+            fireflySpawnAcc -= 0.16;
+            fireflies.push({
+              x: (0.06 + Math.random() * 0.88) * width,
+              y: strikeY - 4,
+              vy: -(22 + Math.random() * 26),
+              r: 1.5 + Math.random() * 1.8,
+              phase: Math.random() * Math.PI * 2,
+              swayAmp: 8 + Math.random() * 14,
+              age: 0,
+              duration: 3.0 + Math.random() * 1.8,
+            });
+          }
+          if (fireflies.length >= MAX_FIREFLIES) {
+            fireflySpawnAcc = 0;
+          }
+        } else {
+          fireflySpawnAcc = 0;
+        }
+
+        if (fireflies.length > 0) {
+          ctx.save();
+          ctx.fillStyle = isDark ? '#fde047' : '#d97706';
+          for (let i = fireflies.length - 1; i >= 0; i -= 1) {
+            const f = fireflies[i];
+            f.age += dt;
+            if (f.age >= f.duration || f.y < -8) {
+              fireflies.splice(i, 1);
+              continue;
+            }
+            f.y += f.vy * dt;
+            const life = f.age / f.duration;
+            const fadeIn = Math.min(1, life / 0.18);
+            const fadeOut = life > 0.65 ? Math.max(0, 1 - (life - 0.65) / 0.35) : 1;
+            const fx = f.x + Math.sin(f.age * 2.1 + f.phase) * f.swayAmp;
+            ctx.globalAlpha = (isDark ? 0.82 : 0.55) * fadeIn * fadeOut;
+            ctx.beginPath();
+            ctx.arc(fx, f.y, f.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        if (activePhraseSweepToken !== lastPhraseSweepToken) {
+          lastPhraseSweepToken = activePhraseSweepToken;
+          if (activePhraseSweepToken > 0) {
+            phraseSweepProgress = 0;
+          }
+        }
+
+        if (phraseSweepProgress >= 0) {
+          phraseSweepProgress += dt / 0.9;
+          if (phraseSweepProgress >= 1) {
+            phraseSweepProgress = -1;
+          } else {
+            const sweepW = 140;
+            const centerX = phraseSweepProgress * width;
+            const x0 = centerX - sweepW * 0.5;
+            const x1 = centerX + sweepW * 0.5;
+            const sweepGrad = ctx.createLinearGradient(x0, 0, x1, 0);
+            const peak = isDark ? 'rgba(253, 224, 71, 0.34)' : 'rgba(245, 158, 11, 0.24)';
+            sweepGrad.addColorStop(0, 'rgba(253, 224, 71, 0)');
+            sweepGrad.addColorStop(0.5, peak);
+            sweepGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+            ctx.save();
+            ctx.fillStyle = sweepGrad;
+            ctx.fillRect(Math.max(0, x0), Math.max(0, strikeY - 18), Math.min(width, x1) - Math.max(0, x0), 26);
+            ctx.restore();
+          }
+        }
 
         ctx.fillStyle = isDark ? 'rgba(0, 0, 0, 0.3)' : 'rgba(42, 29, 34, 0.035)';
         for (let i = 0; i < activeLayout.blackKeys.length; i += 1) {
@@ -1269,6 +1444,8 @@ export function FallingNotesCanvas({
           const popT = comboPopRemaining / 0.16;
           const popScale = 1 + 0.12 * popT;
           const tierText = groove.multiplier >= 2 ? `${groove.multiplier}x` : '';
+          const showCrown = groove.multiplier >= 4;
+          const crownW = showCrown ? 15 : 0;
           const comboNumText = `${activeStreak}`;
           const comboWord = 'combo';
 
@@ -1281,7 +1458,7 @@ export function FallingNotesCanvas({
           const tierW = tierText ? ctx.measureText(tierText).width + 8 : 0;
 
           const padX = 10;
-          const pillW = Math.ceil(padX * 2 + numW + 5 + wordW + tierW);
+          const pillW = Math.ceil(padX * 2 + crownW + numW + 5 + wordW + tierW);
           const pillH = 30;
           const pillX = width - pillW - 10;
           const pillY = 10;
@@ -1307,6 +1484,22 @@ export function FallingNotesCanvas({
 
           const textY = pillY + 12.5;
           let cursorX = pillX + padX;
+          if (showCrown) {
+            const cy = textY - 0.5;
+            ctx.fillStyle = isDark ? '#fbbf24' : '#f59e0b';
+            ctx.beginPath();
+            ctx.moveTo(cursorX, cy + 3.5);
+            ctx.lineTo(cursorX, cy - 3);
+            ctx.lineTo(cursorX + 2.8, cy + 0.5);
+            ctx.lineTo(cursorX + 5.5, cy - 4);
+            ctx.lineTo(cursorX + 8.2, cy + 0.5);
+            ctx.lineTo(cursorX + 11, cy - 3);
+            ctx.lineTo(cursorX + 11, cy + 3.5);
+            ctx.closePath();
+            ctx.fill();
+            cursorX += crownW;
+          }
+
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
           ctx.font = '600 13px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
