@@ -83,3 +83,30 @@ test('judgeHit, pointsForHit, and computeSongRank evaluate all modes and ranks a
   assert.equal(computeSongRank(75), 'B');
   assert.equal(computeSongRank(74), 'C');
 });
+
+test('computeVisualHoldDurationMs and ribbon constants enforce ratio, bounds, and tempoScale', async () => {
+  const {
+    computeVisualHoldDurationMs,
+    RIBBON_HOLD_MIN_BEATS,
+    RIBBON_HOLD_COMPLETION_RATIO,
+    RIBBON_MIN_VISUAL_HOLD_MS,
+    RIBBON_MAX_VISUAL_HOLD_MS,
+    RIBBON_DISSOLVE_MS,
+  } = await loadGrooveModule();
+
+  assert.equal(RIBBON_HOLD_MIN_BEATS, 0.75);
+  assert.equal(RIBBON_HOLD_COMPLETION_RATIO, 0.65);
+  assert.equal(RIBBON_MIN_VISUAL_HOLD_MS, 240);
+  assert.equal(RIBBON_MAX_VISUAL_HOLD_MS, 1400);
+  assert.equal(RIBBON_DISSOLVE_MS, 140);
+
+  assert.equal(computeVisualHoldDurationMs(1, 1), 650);
+  assert.equal(computeVisualHoldDurationMs(0.1, 1), 240);
+  assert.equal(computeVisualHoldDurationMs(0, 1), 240);
+  assert.equal(computeVisualHoldDurationMs(-2, 1), 240);
+  assert.equal(computeVisualHoldDurationMs(5, 1), 1400);
+  assert.equal(computeVisualHoldDurationMs(1, 0.5), 1300);
+  assert.equal(computeVisualHoldDurationMs(1, 2), 325);
+  assert.equal(computeVisualHoldDurationMs(1, 0.1), 1400);
+  assert.equal(computeVisualHoldDurationMs(0.8, 0), 520);
+});

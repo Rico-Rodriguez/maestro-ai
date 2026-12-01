@@ -4,6 +4,8 @@ import type { PracticeGrade } from '../practice/engine';
 import {
   grooveProgressForStreak,
   multiplierForStreak,
+  RIBBON_DISSOLVE_MS,
+  RIBBON_HOLD_MIN_BEATS,
   type HitJudgement,
 } from '../practice/groove';
 import {
@@ -19,6 +21,7 @@ export interface HoldTrail {
   startedMs: number;
   durationMs: number;
   source: string;
+  releasingAtMs?: number;
 }
 
 export interface FallingNotesCanvasProps {
@@ -28,6 +31,7 @@ export interface FallingNotesCanvasProps {
   defaultBeatsPerMeasure: number;
   grades: Record<string, PracticeGrade>;
   holdTrails?: ReadonlyMap<number, HoldTrail>;
+  pressedPitches?: ReadonlySet<number>;
   getLiveBeat: () => number;
   darkMode: boolean;
   colorMode?: ColorMode;
@@ -90,10 +94,23 @@ interface JudgementStamp {
   duration: number;
 }
 
+interface StarSpark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  age: number;
+  duration: number;
+  color: string;
+}
+
 interface DrawableBar {
   ev: NoteEvent;
   barX: number;
   barW: number;
+  colW: number;
+  isBlack: boolean;
   clampedTop: number;
   barH: number;
   palette: NotePalette;
@@ -104,8 +121,29 @@ const STRIKE_OFFSET_PX = 8;
 const FLUSH_STRIKE_OFFSET_PX = 2;
 const NOTE_TOP_GAP_PX = 2.5;
 const MAX_PETALS = 60;
+const MAX_STAR_SPARKS = 140;
 const PETAL_GRAVITY = 140;
+const SPARK_GRAVITY = 120;
 const OCTAVE_WATERMARKS = new Set(['C2', 'C3', 'C4', 'C5', 'C6']);
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clamped = Math.max(0, Math.min(1, alpha));
+  if (!hex.startsWith('#')) return hex;
+  const raw = hex.slice(1);
+  if (raw.length === 3) {
+    const r = Number.parseInt(raw[0] + raw[0], 16);
+    const g = Number.parseInt(raw[1] + raw[1], 16);
+    const b = Number.parseInt(raw[2] + raw[2], 16);
+    return `rgba(${r}, ${g}, ${b}, ${clamped.toFixed(3)})`;
+  }
+  if (raw.length === 6) {
+    const r = Number.parseInt(raw.slice(0, 2), 16);
+    const g = Number.parseInt(raw.slice(2, 4), 16);
+    const b = Number.parseInt(raw.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${clamped.toFixed(3)})`;
+  }
+  return hex;
+}
 
 const SPEED_OPTIONS = [
   { id: 'slow', label: 'Slow', beats: 8 },
@@ -275,6 +313,7 @@ export function FallingNotesCanvas({
   defaultBeatsPerMeasure,
   grades,
   holdTrails,
+  pressedPitches,
   getLiveBeat,
   darkMode,
   colorMode = 'rainbow',
@@ -328,6 +367,7 @@ export function FallingNotesCanvas({
     layout,
     grades,
     holdTrails,
+    pressedPitches,
     getLiveBeat,
     darkMode,
     lookaheadBeats: effectiveLookahead,
@@ -349,6 +389,7 @@ export function FallingNotesCanvas({
     layout,
     grades,
     holdTrails,
+    pressedPitches,
     getLiveBeat,
     darkMode,
     lookaheadBeats: effectiveLookahead,
@@ -403,9 +444,12 @@ export function FallingNotesCanvas({
     let rafId = 0;
     const blooms: BloomBurst[] = [];
     const petals: DriftingPetal[] = [];
+    const starSparks: StarSpark[] = [];
     const shockwaves: ShockwaveRing[] = [];
     const judgementStamps: JudgementStamp[] = [];
     const celebratedHitIds = new Set<string>();
+    const completedHoldIds = new Set<string>();
+    const beamAlpha = new Map<number, number>();
     let prevActiveIds = new Set<string>();
     let prevSortedRef = stateRef.current.indexedEvents.sorted;
     let prevLiveBeat = 0;
@@ -449,6 +493,25 @@ export function FallingNotesCanvas({
       }
     };
 
+    const spawnStarSparks = (x: number, y: number, color: string, count: number) => {
+      for (let k = 0; k < count; k += 1) {
+        if (starSparks.length >= MAX_STAR_SPARKS) {
+          starSparks.shift();
+        }
+        const spread = count > 1 ? (k / (count - 1)) * 2 - 1 : 0;
+        starSparks.push({
+          x: x + (Math.random() - 0.5) * 8,
+          y: y - 1,
+          vx: spread * 68 + (Math.random() - 0.5) * 34,
+          vy: -(70 + Math.random() * 115),
+          r: 1.6 + Math.random() * 2.0,
+          age: 0,
+          duration: 0.42 + Math.random() * 0.28,
+          color: Math.random() < 0.45 ? '#ffffff' : color,
+        });
+      }
+    };
+
     const draw = (nowMs: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
@@ -470,6 +533,8 @@ export function FallingNotesCanvas({
           measureIndex: mData,
           layout: activeLayout,
           grades: activeGrades,
+          holdTrails: activeHoldTrails,
+          pressedPitches: activePressedPitches,
           getLiveBeat: readBeat,
           darkMode: isDark,
           lookaheadBeats: activeLookahead,
@@ -489,9 +554,14 @@ export function FallingNotesCanvas({
 
         const liveBeat = readBeat();
         if (evData.sorted !== prevSortedRef || liveBeat < prevLiveBeat - 0.5) {
+          if (evData.sorted !== prevSortedRef) {
+            beamAlpha.clear();
+          }
           prevSortedRef = evData.sorted;
           celebratedHitIds.clear();
+          completedHoldIds.clear();
           shockwaves.length = 0;
+          starSparks.length = 0;
           judgementStamps.length = 0;
           activeMilestone = null;
           strikeFlashRemaining = 0;
@@ -548,6 +618,55 @@ export function FallingNotesCanvas({
             ctx.fillStyle = isDark ? 'rgba(243, 234, 240, 0.36)' : 'rgba(42, 29, 34, 0.42)';
             ctx.fillText(wk.label, x + 4, 6);
           }
+        }
+
+        const resolvePalette = (
+          pitch: number,
+          hand: NoteEvent['hand'],
+          grade?: PracticeGrade,
+        ): NotePalette => {
+          if (activeColorMode === 'hands') {
+            if (grade?.status === 'hit') return PALETTE_HIT;
+            if (grade?.status === 'miss') return PALETTE_MISS;
+          }
+          return getNotePalette(pitch, hand, activeColorMode);
+        };
+
+        const activeBeamPitches = new Set<number>();
+        if (activePressedPitches) {
+          for (const pitch of activePressedPitches) {
+            activeBeamPitches.add(pitch);
+            if (!beamAlpha.has(pitch)) beamAlpha.set(pitch, 0);
+          }
+        }
+        if (activeHoldTrails) {
+          for (const [pitch, trail] of activeHoldTrails) {
+            if (trail.releasingAtMs === undefined && nowMs - trail.startedMs < trail.durationMs) {
+              activeBeamPitches.add(pitch);
+              if (!beamAlpha.has(pitch)) beamAlpha.set(pitch, 0);
+            }
+          }
+        }
+        const beamLerp = Math.min(1, dt * 14);
+        for (const [pitch, alpha] of beamAlpha) {
+          const target = activeBeamPitches.has(pitch) ? 1 : 0;
+          const nextAlpha = alpha + (target - alpha) * beamLerp;
+          if (target === 0 && nextAlpha < 0.005) {
+            beamAlpha.delete(pitch);
+            continue;
+          }
+          beamAlpha.set(pitch, nextAlpha);
+          const geom = activeLayout.byMidi.get(pitch);
+          if (!geom || nextAlpha <= 0.005) continue;
+          const trailHand = activeHoldTrails?.get(pitch)?.note.hand ?? 'R';
+          const palette = resolvePalette(pitch, trailHand);
+          const peakAlpha = (geom.isBlack ? (isDark ? 0.24 : 0.20) : (isDark ? 0.20 : 0.16)) * nextAlpha;
+          const beamGrad = ctx.createLinearGradient(0, 0, 0, strikeY);
+          beamGrad.addColorStop(0, hexToRgba(palette.stickerBg, 0));
+          beamGrad.addColorStop(0.55, hexToRgba(palette.stickerBg, peakAlpha * 0.35));
+          beamGrad.addColorStop(1, hexToRgba(palette.stickerBg, peakAlpha));
+          ctx.fillStyle = beamGrad;
+          ctx.fillRect(geom.x * width, 0, geom.width * width, strikeY);
         }
 
         const startMeasureIdx = Math.max(0, lowerBoundMeasure(mData.lines, visibleMinBeat) - 1);
@@ -617,18 +736,6 @@ export function FallingNotesCanvas({
             extraBeat = nextExtra;
           }
         }
-
-        const resolvePalette = (
-          pitch: number,
-          hand: NoteEvent['hand'],
-          grade?: PracticeGrade,
-        ): NotePalette => {
-          if (activeColorMode === 'hands') {
-            if (grade?.status === 'hit') return PALETTE_HIT;
-            if (grade?.status === 'miss') return PALETTE_MISS;
-          }
-          return getNotePalette(pitch, hand, activeColorMode);
-        };
 
         if (activeExpectedPitches.length > 0) {
           const seenExpected = new Set<number>();
@@ -719,11 +826,12 @@ export function FallingNotesCanvas({
             lastHitX = hitX;
             spawnBloom(hitX, strikeY, palette.stickerBg, 1.0);
             spawnHitPetals(barX, strikeY, barW, palette.stickerBg);
+            spawnStarSparks(hitX, strikeY, palette.stickerBg, 12);
             shockwaves.push({
               x: hitX,
               y: strikeY,
               age: 0,
-              duration: 0.32,
+              duration: 0.34,
               color: palette.stickerBg,
               echo: activeMultiplier >= 3,
             });
@@ -739,8 +847,19 @@ export function FallingNotesCanvas({
             spawnBloom(barX + barW / 2, strikeY, palette.stickerBg, 0.7);
           }
 
-          if (stateRef.current.holdTrails?.get(ev.pitch)?.note.id === ev.id) continue;
-          const bar: DrawableBar = { ev, barX, barW, clampedTop, barH, palette, isActive };
+          if (grade?.status === 'hit' && ev.onset <= liveBeat) continue;
+          if (activeHoldTrails?.get(ev.pitch)?.note.id === ev.id) continue;
+          const bar: DrawableBar = {
+            ev,
+            barX,
+            barW,
+            colW,
+            isBlack: geom.isBlack,
+            clampedTop,
+            barH,
+            palette,
+            isActive,
+          };
           if (geom.isBlack) {
             blackBars.push(bar);
           } else {
@@ -749,41 +868,75 @@ export function FallingNotesCanvas({
         }
         prevActiveIds = nextActiveIds;
 
-        const drawNoteBar = ({ ev, barX, barW, clampedTop, barH, palette }: DrawableBar) => {
-          const radius = Math.min(barW / 2, 14, barH / 2);
+        const drawNoteBar = ({ ev, barX, barW, colW, isBlack, clampedTop, barH, palette }: DrawableBar) => {
+          const clampedBottom = clampedTop + barH;
+          const gemH =
+            barH <= 18
+              ? Math.max(8, barH)
+              : Math.min(24, Math.max(15, barW * 0.62), barH);
+          const gemTop = clampedBottom - gemH;
+          const gemRadius = Math.min(barW / 2, 12, gemH / 2);
 
-          traceRoundedRect(ctx, barX, clampedTop + 2, barW, barH, radius);
-          ctx.fillStyle = 'rgba(42, 29, 34, 0.1)';
+          if (ev.duration >= RIBBON_HOLD_MIN_BEATS && gemTop - clampedTop >= 6) {
+            const ribW = isBlack ? Math.max(4, colW * 0.42) : Math.max(6, colW * 0.34);
+            const ribX = barX + (barW - ribW) / 2;
+            const ribBottom = gemTop + gemH * 0.45;
+            const ribH = Math.max(4, ribBottom - clampedTop);
+            const ribRadius = Math.min(ribW / 2, ribH / 2);
+            const ribGrad = ctx.createLinearGradient(0, clampedTop, 0, ribBottom);
+            ribGrad.addColorStop(0, hexToRgba(palette.stickerBg, 0.36));
+            ribGrad.addColorStop(1, hexToRgba(palette.stickerBg, 0.85));
+            traceRoundedRect(ctx, ribX, clampedTop, ribW, ribH, ribRadius);
+            ctx.fillStyle = ribGrad;
+            ctx.fill();
+          }
+
+          traceRoundedRect(ctx, barX, gemTop + 2, barW, gemH, gemRadius);
+          ctx.fillStyle = isDark ? 'rgba(0, 0, 0, 0.32)' : 'rgba(42, 29, 34, 0.16)';
           ctx.fill();
 
-          traceRoundedRect(ctx, barX, clampedTop, barW, barH, radius);
+          traceRoundedRect(ctx, barX, gemTop, barW, gemH, gemRadius);
           ctx.fillStyle = palette.stickerBg;
           ctx.fill();
 
           ctx.save();
-          traceRoundedRect(ctx, barX, clampedTop, barW, barH, radius);
+          traceRoundedRect(ctx, barX, gemTop, barW, gemH, gemRadius);
           ctx.clip();
           const hlRx = Math.max(1, barW * 0.36);
-          const hlRy = Math.max(1, Math.min(barH * 0.16, 4.5));
-          const hlY = clampedTop + Math.min(barH * 0.22, hlRy + 2.5);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+          const hlRy = Math.max(1, Math.min(gemH * 0.2, 4));
+          const hlY = gemTop + Math.min(gemH * 0.26, hlRy + 2);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
           ctx.beginPath();
           ctx.ellipse(barX + barW / 2, hlY, hlRx, hlRy, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
 
-          if (activeShowLabels && barW >= 10 && barH >= 12) {
+          ctx.save();
+          const rimGrad = ctx.createLinearGradient(0, gemTop, 0, gemTop + gemH * 0.6);
+          rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.45)');
+          rimGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+          traceRoundedRect(
+            ctx,
+            barX + 0.5,
+            gemTop + 0.5,
+            Math.max(1, barW - 1),
+            Math.max(1, gemH - 1),
+            Math.max(0, gemRadius - 0.5),
+          );
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = rimGrad;
+          ctx.stroke();
+          ctx.restore();
+
+          if (activeShowLabels && barW >= 10 && gemH >= 12) {
             const labelText =
               activeColorMode === 'rainbow'
                 ? getKeyStickerColor(ev.pitch).shortLabel
-                : barW >= 20 && barH >= 14
+                : barW >= 20 && gemH >= 14
                   ? ev.pitchName
                   : ev.pitchName.replace(/-?\d+$/, '');
             const fontSize = barW >= 28 ? 13 : barW >= 20 ? 11 : 9.5;
-            const centerY = Math.max(
-              clampedTop + Math.min(barH / 2, 14),
-              Math.min(clampedTop + barH / 2, strikeY - 11),
-            );
+            const centerY = Math.min(gemTop + gemH / 2, strikeY - 9);
             ctx.font = `600 ${fontSize}px Nunito, ui-rounded, system-ui, sans-serif`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -799,21 +952,80 @@ export function FallingNotesCanvas({
           drawNoteBar(blackBars[i]);
         }
 
-        // Wait mode can move the score to the next chord on the attack.
-        // Keep a held tail anchored to its own key on the performance clock.
-        stateRef.current.holdTrails?.forEach(({ note, startedMs, durationMs }) => {
-          const remaining = Math.min(1, 1 - (nowMs - startedMs) / durationMs);
+        activeHoldTrails?.forEach(({ note, startedMs, durationMs, releasingAtMs }) => {
           const key = activeLayout.byMidi.get(note.pitch);
-          if (!key || remaining <= 0) return;
+          if (!key) return;
+          const colW = key.width * width;
           const center = (key.x + key.width / 2) * width;
-          const trailWidth = Math.max(4, key.width * width * 0.46);
-          const trailHeight = Math.min(strikeY, note.duration * pxPerBeat * remaining);
           const palette = resolvePalette(note.pitch, note.hand, activeGrades[note.id]);
-          traceRoundedRect(ctx, center - trailWidth / 2, strikeY - trailHeight, trailWidth, trailHeight, trailWidth / 2);
-          ctx.fillStyle = palette.top;
+          const remaining = Math.max(0, 1 - (nowMs - startedMs) / Math.max(1, durationMs));
+          const dissolveAlpha =
+            releasingAtMs !== undefined
+              ? Math.max(0, 1 - (nowMs - releasingAtMs) / RIBBON_DISSOLVE_MS)
+              : 1;
+
+          if (remaining <= 0) {
+            if (releasingAtMs === undefined && !completedHoldIds.has(note.id)) {
+              completedHoldIds.add(note.id);
+              shockwaves.push({
+                x: center,
+                y: strikeY,
+                age: 0,
+                duration: 0.28,
+                color: palette.stickerBg,
+                echo: false,
+              });
+              spawnStarSparks(center, strikeY, palette.stickerBg, 4);
+            }
+            return;
+          }
+          if (dissolveAlpha <= 0) return;
+
+          const ribW = key.isBlack ? Math.max(5, colW * 0.44) : Math.max(7, colW * 0.34);
+          const trailH = Math.min(strikeY, Math.max(16, note.duration * pxPerBeat) * remaining);
+          const ribTop = strikeY - trailH;
+          const ribRadius = Math.min(ribW / 2, trailH / 2);
+
+          const ribGrad = ctx.createLinearGradient(0, ribTop, 0, strikeY);
+          ribGrad.addColorStop(0, hexToRgba(palette.stickerBg, 0.34 * dissolveAlpha));
+          ribGrad.addColorStop(0.65, hexToRgba(palette.stickerBg, 0.85 * dissolveAlpha));
+          ribGrad.addColorStop(1, hexToRgba(palette.stickerBg, 0.96 * dissolveAlpha));
+          traceRoundedRect(ctx, center - ribW / 2, ribTop, ribW, trailH, ribRadius);
+          ctx.fillStyle = ribGrad;
           ctx.fill();
-          ctx.strokeStyle = palette.border;
-          ctx.stroke();
+
+          if (releasingAtMs === undefined) {
+            const spineW = Math.min(3, Math.max(1.5, ribW * 0.4));
+            const spineH = Math.max(2, trailH - 4);
+            if (spineH > 4) {
+              const spineGrad = ctx.createLinearGradient(0, ribTop + 2, 0, strikeY);
+              spineGrad.addColorStop(0, 'rgba(255, 255, 255, 0.18)');
+              spineGrad.addColorStop(0.6, 'rgba(255, 255, 255, 0.65)');
+              spineGrad.addColorStop(1, 'rgba(255, 255, 255, 0.95)');
+              traceRoundedRect(ctx, center - spineW / 2, ribTop + 2, spineW, spineH, spineW / 2);
+              ctx.fillStyle = spineGrad;
+              ctx.fill();
+            }
+
+            if (Math.random() < dt * 12) {
+              spawnStarSparks(
+                center + (Math.random() - 0.5) * ribW * 0.8,
+                strikeY - 2,
+                palette.stickerBg,
+                1,
+              );
+            }
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(center, strikeY, 7.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+            ctx.lineWidth = 2.8;
+            ctx.strokeStyle = palette.stickerBg;
+            ctx.stroke();
+            ctx.restore();
+          }
         });
 
         if (activeExpectedPitches.length > 0) {
@@ -857,17 +1069,22 @@ export function FallingNotesCanvas({
         const flashFactor = strikeFlashRemaining / 0.16;
 
         traceRoundedRect(ctx, 0, strikeY - 6, width, 12, 5);
-        const ribbonAlpha = (isDark ? 0.19 : 0.13) + 0.14 * flashFactor;
+        const ribbonAlpha = (isDark ? 0.2 : 0.14) + 0.22 * flashFactor;
         ctx.fillStyle = isDark
           ? `rgba(240, 101, 149, ${ribbonAlpha.toFixed(3)})`
           : `rgba(214, 51, 108, ${ribbonAlpha.toFixed(3)})`;
         ctx.fill();
         traceRoundedRect(ctx, 0, strikeY - 1, width, 2, 1);
-        const lineAlpha = (isDark ? 0.44 : 0.38) + 0.28 * flashFactor;
+        const lineAlpha = (isDark ? 0.46 : 0.4) + 0.36 * flashFactor;
         ctx.fillStyle = isDark
           ? `rgba(240, 101, 149, ${lineAlpha.toFixed(3)})`
           : `rgba(183, 35, 85, ${lineAlpha.toFixed(3)})`;
         ctx.fill();
+        if (flashFactor > 0.02) {
+          traceRoundedRect(ctx, 0, strikeY - 0.75, width, 1.5, 0.75);
+          ctx.fillStyle = `rgba(255, 255, 255, ${(0.34 * flashFactor).toFixed(3)})`;
+          ctx.fill();
+        }
 
         const drawOffscreenPill = (pitch: number, side: 'left' | 'right') => {
           const palette = resolvePalette(pitch, 'R');
@@ -945,6 +1162,31 @@ export function FallingNotesCanvas({
           ctx.restore();
         }
 
+        if (starSparks.length > 0) {
+          ctx.save();
+          for (let i = starSparks.length - 1; i >= 0; i -= 1) {
+            const p = starSparks[i];
+            p.age += dt;
+            if (p.age >= p.duration) {
+              starSparks.splice(i, 1);
+              continue;
+            }
+            p.vy += SPARK_GRAVITY * dt;
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+
+            const t = p.age / p.duration;
+            const alpha = Math.max(0, 1 - t);
+            const radius = p.r * (0.45 + 0.55 * (1 - t));
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle = p.color;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
         if (shockwaves.length > 0) {
           ctx.save();
           for (let i = shockwaves.length - 1; i >= 0; i -= 1) {
@@ -996,7 +1238,13 @@ export function FallingNotesCanvas({
             const y = stamp.y - 22 * eased;
             const x = Math.max(36, Math.min(width - 36, stamp.x));
             const alpha = t < 0.72 ? 1 : Math.max(0, 1 - (t - 0.72) / 0.28);
+            const popT = Math.min(1, stamp.age / 0.11);
+            const popEase = 1 - Math.pow(1 - popT, 3);
+            const stampScale = 1.18 - 0.18 * popEase;
+            ctx.save();
             ctx.globalAlpha = alpha;
+            ctx.translate(x, y);
+            ctx.scale(stampScale, stampScale);
             ctx.fillStyle =
               stamp.text === 'Perfect'
                 ? isDark
@@ -1009,8 +1257,9 @@ export function FallingNotesCanvas({
                   : isDark
                     ? '#b9a9b4'
                     : '#6b5560';
-            ctx.strokeText(stamp.text, x, y);
-            ctx.fillText(stamp.text, x, y);
+            ctx.strokeText(stamp.text, 0, 0);
+            ctx.fillText(stamp.text, 0, 0);
+            ctx.restore();
           }
           ctx.restore();
         }
@@ -1044,8 +1293,16 @@ export function FallingNotesCanvas({
           traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 10);
           ctx.fillStyle = isDark ? 'rgba(31, 26, 34, 0.9)' : 'rgba(255, 253, 251, 0.92)';
           ctx.fill();
+          const tierBorderAlpha = 0.1 + Math.max(0, groove.multiplier - 1) * 0.1;
           ctx.lineWidth = 1;
-          ctx.strokeStyle = isDark ? 'rgba(243, 234, 240, 0.12)' : 'rgba(42, 29, 34, 0.1)';
+          ctx.strokeStyle =
+            groove.multiplier >= 2
+              ? isDark
+                ? `rgba(240, 101, 149, ${tierBorderAlpha.toFixed(2)})`
+                : `rgba(214, 51, 108, ${tierBorderAlpha.toFixed(2)})`
+              : isDark
+                ? 'rgba(243, 234, 240, 0.12)'
+                : 'rgba(42, 29, 34, 0.1)';
           ctx.stroke();
 
           const textY = pillY + 12.5;
@@ -1078,8 +1335,13 @@ export function FallingNotesCanvas({
 
           const fillW = Math.max(barH, barW * groove.progress01);
           if (groove.progress01 > 0) {
-            traceRoundedRect(ctx, barX, barY, Math.min(barW, fillW), barH, 1.75);
+            const clampedFillW = Math.min(barW, fillW);
+            traceRoundedRect(ctx, barX, barY, clampedFillW, barH, 1.75);
             ctx.fillStyle = isDark ? '#f06595' : '#d6336c';
+            ctx.fill();
+            const sheenAlpha = 0.18 + Math.max(0, groove.multiplier - 1) * 0.12;
+            traceRoundedRect(ctx, barX, barY, clampedFillW, barH * 0.5, 1);
+            ctx.fillStyle = `rgba(255, 255, 255, ${sheenAlpha.toFixed(2)})`;
             ctx.fill();
           }
           ctx.restore();

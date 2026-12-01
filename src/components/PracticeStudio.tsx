@@ -50,10 +50,13 @@ import {
 } from '../practice/engine';
 import {
   computeSongRank,
+  computeVisualHoldDurationMs,
   judgeHit,
   milestoneForStreak,
   multiplierForStreak,
   pointsForHit,
+  RIBBON_DISSOLVE_MS,
+  RIBBON_HOLD_MIN_BEATS,
   type HitJudgement,
 } from '../practice/groove';
 import FallingNotesCanvas, { type HoldTrail } from './FallingNotesCanvas';
@@ -558,6 +561,15 @@ export default function PracticeStudio({
   const handleNoteInput = useCallback(
     (event: NoteInput) => {
       if (event.kind === 'on') {
+        const nowPerfMs = performance.now();
+        for (const [pitch, trail] of holdTrails.current) {
+          if (
+            nowPerfMs - trail.startedMs >= trail.durationMs ||
+            (trail.releasingAtMs !== undefined && nowPerfMs - trail.releasingAtMs >= RIBBON_DISSOLVE_MS)
+          ) {
+            holdTrails.current.delete(pitch);
+          }
+        }
         holdTrails.current.delete(event.pitch);
         if (event.source !== 'mic') {
           void pianoEngine.unlockFromGesture();
@@ -587,14 +599,42 @@ export default function PracticeStudio({
             hadMissOnChordRef.current = true;
           }
           if (next.stats.hits > prev.stats.hits) {
-            if (prev.mode === 'wait') {
-              const note = prev.chords[prev.cursor]?.notes.find(n => n.pitch === event.pitch && !prev.grades[n.id]);
-              if (note && note.duration > 1) {
-                holdTrails.current.set(event.pitch, {
-                  note, source: event.source, startedMs: performance.now(),
-                  durationMs: note.durationSec * 1000 / tempoScaleRef.current,
-                });
+            if (prev.mode === 'wait' && next.cursor !== prev.cursor) {
+              const completedOnset = prev.chords[prev.cursor]?.onset ?? 0;
+              for (const [pitch, trail] of holdTrails.current) {
+                if (
+                  pitch !== event.pitch &&
+                  trail.releasingAtMs === undefined &&
+                  trail.note.onset < completedOnset - 1e-4
+                ) {
+                  trail.releasingAtMs = nowPerfMs;
+                }
               }
+            }
+            let matchedNote: (typeof prev.chords)[number]['notes'][number] | undefined;
+            const maxChordIdx = prev.mode === 'wait' ? prev.cursor : prev.chords.length - 1;
+            for (let i = prev.cursor; i <= maxChordIdx; i += 1) {
+              const chord = prev.chords[i];
+              if (!chord) break;
+              if (prev.mode === 'tempo' && chord.onset > prev.beat + 1.5) break;
+              const found = chord.notes.find(
+                (n) => n.pitch === event.pitch && !prev.grades[n.id] && next.grades[n.id]?.status === 'hit',
+              );
+              if (found) {
+                matchedNote = found;
+                break;
+              }
+            }
+            if (matchedNote && matchedNote.duration >= RIBBON_HOLD_MIN_BEATS) {
+              holdTrails.current.set(event.pitch, {
+                note: matchedNote,
+                source: event.source,
+                startedMs: nowPerfMs,
+                durationMs: computeVisualHoldDurationMs(
+                  matchedNote.durationSec,
+                  tempoScaleRef.current,
+                ),
+              });
             }
             const newStreak = next.stats.streak;
             const mult = multiplierForStreak(newStreak);
@@ -633,7 +673,10 @@ export default function PracticeStudio({
       }
 
       if (event.kind === 'off') {
-        if (holdTrails.current.get(event.pitch)?.source === event.source) holdTrails.current.delete(event.pitch);
+        const existing = holdTrails.current.get(event.pitch);
+        if (existing && existing.source === event.source && existing.releasingAtMs === undefined) {
+          existing.releasingAtMs = performance.now();
+        }
         if (event.source !== 'mic') {
           pianoEngine.noteOff(event.pitch, undefined, 'user');
         }
@@ -1819,6 +1862,7 @@ export default function PracticeStudio({
                     <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden">
                       <FallingNotesCanvas
                         holdTrails={holdTrails.current}
+                        pressedPitches={userPressedNotes}
                         events={filteredEvents}
                         layout={pianoLayout}
                         timeSignatures={score.timeSignatures}

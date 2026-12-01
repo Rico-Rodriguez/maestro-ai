@@ -3,6 +3,22 @@ import type { PracticeMode } from './engine';
 export type HitJudgement = 'Perfect' | 'Great' | 'Good';
 export type SongRank = 'S' | 'A' | 'B' | 'C';
 
+export const RIBBON_HOLD_MIN_BEATS = 0.75;
+export const RIBBON_HOLD_COMPLETION_RATIO = 0.65;
+export const RIBBON_MIN_VISUAL_HOLD_MS = 240;
+export const RIBBON_MAX_VISUAL_HOLD_MS = 1400;
+export const RIBBON_DISSOLVE_MS = 140;
+
+export function computeVisualHoldDurationMs(durationSec: number, tempoScale: number): number {
+  const scaled = (Math.max(0, durationSec) * 1000) / Math.max(0.4, tempoScale || 1);
+  return Math.round(
+    Math.min(
+      RIBBON_MAX_VISUAL_HOLD_MS,
+      Math.max(RIBBON_MIN_VISUAL_HOLD_MS, scaled * RIBBON_HOLD_COMPLETION_RATIO),
+    ),
+  );
+}
+
 export type GrooveProgress = {
   multiplier: number;
   progress01: number;
