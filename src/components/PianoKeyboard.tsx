@@ -546,7 +546,7 @@ export function PianoKeyboard({
   return (
     <div
       className={[
-        'w-full flex flex-col overflow-hidden select-none',
+        'w-full max-w-full shrink-0 flex flex-col overflow-hidden select-none',
         flushTop ? '' : 'rounded-[16px] border',
         !flushTop && (darkMode ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22]' : 'border-[#2a1d22]/[0.08] bg-[#fffdfb]'),
       ].join(' ')}
@@ -708,7 +708,7 @@ export function PianoKeyboard({
           onPointerUp={handlePointerUpOrCancel}
           onPointerCancel={handlePointerUpOrCancel}
           onLostPointerCapture={handlePointerUpOrCancel}
-          className="kid-piano-keys relative w-full h-40 sm:h-48 touch-none select-none bg-[#241b20] overflow-hidden"
+          className="kid-piano-keys relative w-full h-[132px] sm:h-[156px] lg:h-[176px] touch-none select-none bg-[#241b20] overflow-hidden"
         >
           {layout.whiteKeys.map(renderWhiteKey)}
           {layout.blackKeys.map(renderBlackKey)}

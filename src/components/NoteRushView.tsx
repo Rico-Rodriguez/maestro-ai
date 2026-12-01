@@ -933,7 +933,7 @@ export default function NoteRushView({
         </div>
 
         <div
-          className="mt-3 flex flex-wrap items-center gap-1.5"
+          className="mt-3 flex max-w-full flex-wrap items-center gap-1 overflow-hidden p-1"
           aria-label="Card progress"
         >
           {rushState.deck.map((card, idx) => {
@@ -947,7 +947,7 @@ export default function NoteRushView({
             return (
               <span
                 key={idx}
-                className={`h-2.5 w-2.5 rounded-full transition-all duration-150 ${
+                className={`h-2.5 w-2.5 shrink-0 rounded-full transition-all duration-150 ${
                   current
                     ? darkMode
                       ? 'ring-2 ring-[#f06595] ring-offset-2 ring-offset-[#1f1a22]'
@@ -983,12 +983,12 @@ export default function NoteRushView({
             darkMode={darkMode}
             feedback={rushState.lastFeedback}
           />
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-sm font-medium">
-            <span className={feedbackTone}>{feedbackText}</span>
+          <div className="mt-2 flex h-7 flex-nowrap items-center justify-center gap-2 overflow-hidden whitespace-nowrap text-sm font-medium">
+            <span className={`truncate ${feedbackTone}`}>{feedbackText}</span>
             {rushState.streak >= 3 ? (
               <span
                 key={`rush-combo-${rushState.lastFeedback.token}`}
-                className={`combo-pop inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                className={`combo-pop inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
                   darkMode
                     ? 'border-[#f06595]/35 bg-[#f06595]/10 text-[#f06595]'
                     : 'border-[#d6336c]/25 bg-[#d6336c]/10 text-[#d6336c]'
@@ -1001,7 +1001,7 @@ export default function NoteRushView({
             {rushMilestone ? (
               <span
                 key={`rush-milestone-${rushState.lastFeedback.token}`}
-                className={`font-mono text-xs font-semibold tabular-nums ${
+                className={`shrink-0 font-mono text-xs font-semibold tabular-nums ${
                   darkMode ? 'text-[#4cc38a]' : 'text-[#16a34a]'
                 }`}
               >

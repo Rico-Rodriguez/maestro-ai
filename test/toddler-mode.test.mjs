@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -201,4 +202,43 @@ test('gardenFromGrades returns hit notes only in ascending onset order with Chro
     { id: 'n1', pitch: 60, color: getKeyStickerColor(60).bg },
     { id: 'n3', pitch: 67, color: getKeyStickerColor(67).bg },
   ]);
+});
+
+test('computeSeedWindowLimit scales flower progress count by viewport width', async () => {
+  const { computeSeedWindowLimit } = await loadTsModule('/src/components/kid-feedback.ts');
+  assert.equal(computeSeedWindowLimit(375), 8);
+  assert.equal(computeSeedWindowLimit(500), 12);
+  assert.equal(computeSeedWindowLimit(800), 18);
+  assert.equal(computeSeedWindowLimit(1280), 24);
+});
+
+test('Practice viewport lock, zero horizontal bleed, and fixed cue bar contracts hold', () => {
+  const indexCss = fs.readFileSync(path.join(root, 'src', 'index.css'), 'utf8');
+  assert.match(indexCss, /overflow-x:\s*clip/);
+  assert.match(indexCss, /practice-viewport-main/);
+
+  const appTsx = fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf8');
+  assert.ok(appTsx.includes('h-[100dvh] overflow-hidden'));
+  assert.ok(appTsx.includes('isPracticeLocked'));
+
+  const practiceTsx = fs.readFileSync(
+    path.join(root, 'src', 'components', 'PracticeStudio.tsx'),
+    'utf8',
+  );
+  assert.match(practiceTsx, /h-11 sm:h-12 shrink-0 flex flex-nowrap items-center/);
+
+  const songProgressIdx = practiceTsx.indexOf('aria-label="Song progress"');
+  assert.ok(songProgressIdx > 0, 'Song progress container must exist');
+  const songProgressTagStart = practiceTsx.lastIndexOf('<div', songProgressIdx);
+  const songProgressTag = practiceTsx.slice(songProgressTagStart, songProgressIdx + 30);
+  assert.equal(
+    songProgressTag.includes('shrink-0'),
+    false,
+    'Song progress container must not use shrink-0',
+  );
+  assert.equal(
+    songProgressTag.includes('flex-nowrap'),
+    true,
+    'Song progress container must stay single-line (flex-nowrap)',
+  );
 });

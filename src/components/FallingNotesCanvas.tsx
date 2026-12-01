@@ -14,12 +14,20 @@ import {
 } from './note-colors';
 import type { PianoLayout } from './piano-geometry';
 
+export interface HoldTrail {
+  note: NoteEvent;
+  startedMs: number;
+  durationMs: number;
+  source: string;
+}
+
 export interface FallingNotesCanvasProps {
   events: NoteEvent[];
   layout: PianoLayout;
   timeSignatures: TimeSigPoint[];
   defaultBeatsPerMeasure: number;
   grades: Record<string, PracticeGrade>;
+  holdTrails?: ReadonlyMap<number, HoldTrail>;
   getLiveBeat: () => number;
   darkMode: boolean;
   colorMode?: ColorMode;
@@ -266,6 +274,7 @@ export function FallingNotesCanvas({
   timeSignatures,
   defaultBeatsPerMeasure,
   grades,
+  holdTrails,
   getLiveBeat,
   darkMode,
   colorMode = 'rainbow',
@@ -318,6 +327,7 @@ export function FallingNotesCanvas({
     measureIndex,
     layout,
     grades,
+    holdTrails,
     getLiveBeat,
     darkMode,
     lookaheadBeats: effectiveLookahead,
@@ -338,6 +348,7 @@ export function FallingNotesCanvas({
     measureIndex,
     layout,
     grades,
+    holdTrails,
     getLiveBeat,
     darkMode,
     lookaheadBeats: effectiveLookahead,
@@ -728,6 +739,7 @@ export function FallingNotesCanvas({
             spawnBloom(barX + barW / 2, strikeY, palette.stickerBg, 0.7);
           }
 
+          if (stateRef.current.holdTrails?.get(ev.pitch)?.note.id === ev.id) continue;
           const bar: DrawableBar = { ev, barX, barW, clampedTop, barH, palette, isActive };
           if (geom.isBlack) {
             blackBars.push(bar);
@@ -786,6 +798,23 @@ export function FallingNotesCanvas({
         for (let i = 0; i < blackBars.length; i += 1) {
           drawNoteBar(blackBars[i]);
         }
+
+        // Wait mode can move the score to the next chord on the attack.
+        // Keep a held tail anchored to its own key on the performance clock.
+        stateRef.current.holdTrails?.forEach(({ note, startedMs, durationMs }) => {
+          const remaining = Math.min(1, 1 - (nowMs - startedMs) / durationMs);
+          const key = activeLayout.byMidi.get(note.pitch);
+          if (!key || remaining <= 0) return;
+          const center = (key.x + key.width / 2) * width;
+          const trailWidth = Math.max(4, key.width * width * 0.46);
+          const trailHeight = Math.min(strikeY, note.duration * pxPerBeat * remaining);
+          const palette = resolvePalette(note.pitch, note.hand, activeGrades[note.id]);
+          traceRoundedRect(ctx, center - trailWidth / 2, strikeY - trailHeight, trailWidth, trailHeight, trailWidth / 2);
+          ctx.fillStyle = palette.top;
+          ctx.fill();
+          ctx.strokeStyle = palette.border;
+          ctx.stroke();
+        });
 
         if (activeExpectedPitches.length > 0) {
           const seenPointer = new Set<number>();
