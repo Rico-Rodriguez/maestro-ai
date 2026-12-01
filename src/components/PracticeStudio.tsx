@@ -51,6 +51,7 @@ import {
 import {
   computeSongRank,
   computeVisualHoldDurationMs,
+  deriveCompanionState,
   judgeHit,
   milestoneForStreak,
   multiplierForStreak,
@@ -73,6 +74,7 @@ import {
   type PianoRangeMode,
 } from './piano-geometry';
 import PianoKeyboard from './PianoKeyboard';
+import PipCompanion from './PipCompanion';
 
 export type StudioViewLayout = 'combined' | 'falling' | 'notation';
 
@@ -298,6 +300,10 @@ export default function PracticeStudio({
   const [scorePoints, setScorePoints] = useState(0);
   const [lastJudgement, setLastJudgement] = useState<{ text: HitJudgement; token: number } | null>(null);
   const [milestoneToast, setMilestoneToast] = useState<{ text: string; token: number } | null>(null);
+  const [showCompanion, setShowCompanion] = useState(true);
+  const [pipHitEvent, setPipHitEvent] = useState<{ color: string; token: number } | null>(null);
+  const [pipMissToken, setPipMissToken] = useState(0);
+  const [phraseSweepToken, setPhraseSweepToken] = useState(0);
   const hadMissOnChordRef = useRef(false);
 
 
@@ -420,6 +426,9 @@ export default function PracticeStudio({
     setScorePoints(0);
     setLastJudgement(null);
     setMilestoneToast(null);
+    setPipHitEvent(null);
+    setPipMissToken(0);
+    setPhraseSweepToken(0);
     hadMissOnChordRef.current = false;
     const nextMode = chooseSmartRangeMode({
       minPitch: score?.minPitch,
@@ -595,6 +604,9 @@ export default function PracticeStudio({
           if (prev.mode === 'wait' && next.stats.wrongNotes > prev.stats.wrongNotes) {
             setWiggleToken((w) => w + 1);
           }
+          if (next.stats.wrongNotes > prev.stats.wrongNotes) {
+            setPipMissToken((m) => m + 1);
+          }
           if (next.stats.wrongNotes > prev.stats.wrongNotes || next.stats.misses > prev.stats.misses) {
             hadMissOnChordRef.current = true;
           }
@@ -650,6 +662,15 @@ export default function PracticeStudio({
             });
             setScorePoints((pts) => pts + pointsForHit(judgement, mult));
             setLastJudgement((prevJ) => ({ text: judgement, token: (prevJ?.token ?? 0) + 1 }));
+            setPipHitEvent((prevH) => ({
+              color: getKeyStickerColor(event.pitch).bg,
+              token: (prevH?.token ?? 0) + 1,
+            }));
+            const prevM = prev.chords[prev.cursor]?.measure ?? 1;
+            const nextM = next.chords[next.cursor]?.measure ?? prevM;
+            if (nextM > prevM && (nextM - 1) % 4 === 0 && next.stats.streak >= 4) {
+              setPhraseSweepToken((t) => t + 1);
+            }
             const milestone = milestoneForStreak(newStreak);
             if (milestone) {
               const label = mult >= 2 ? `${milestone} · ${mult}x` : milestone;
@@ -765,6 +786,9 @@ export default function PracticeStudio({
     setScorePoints(0);
     setLastJudgement(null);
     setMilestoneToast(null);
+    setPipHitEvent(null);
+    setPipMissToken(0);
+    setPhraseSweepToken(0);
     hadMissOnChordRef.current = false;
     const next = dispatchPractice({ type: 'reset' });
     schedulerRef.current?.seekBeat(next.beat);
@@ -938,6 +962,24 @@ export default function PracticeStudio({
     return gardenFromGrades(score.events, practiceState.grades);
   }, [score, practiceState.finished, practiceState.grades]);
 
+  const companionState = useMemo(
+    () =>
+      deriveCompanionState({
+        streak: practiceState.stats.streak,
+        lastFeedbackStatus: practiceState.lastFeedback.status,
+        finished: practiceState.finished,
+        mode: practiceState.mode,
+        running: practiceState.running,
+      }),
+    [
+      practiceState.stats.streak,
+      practiceState.lastFeedback.status,
+      practiceState.finished,
+      practiceState.mode,
+      practiceState.running,
+    ],
+  );
+
   const seedWindow = useMemo(() => {
     const chords = practiceState.chords;
     if (chords.length === 0) return [];
@@ -972,6 +1014,9 @@ export default function PracticeStudio({
     setScorePoints(0);
     setLastJudgement(null);
     setMilestoneToast(null);
+    setPipHitEvent(null);
+    setPipMissToken(0);
+    setPhraseSweepToken(0);
     hadMissOnChordRef.current = false;
     const loop = { enabled: true, startMeasure: hardestMeasure, endMeasure: hardestMeasure };
     dispatchPractice({ type: 'setLoop', loop });
@@ -1299,6 +1344,21 @@ export default function PracticeStudio({
                   disabled={micActive && !headphonesMode}
                   checked={audibleGuide}
                   onChange={(e) => setGuideSoundOn(e.target.checked)}
+                  className={`h-4 w-4 ${accentInput}`}
+                />
+              </div>
+
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-medium">Pip companion</div>
+                  <div className={`text-[11px] ${mutedText}`}>
+                    Songbird companion beside the stage
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={showCompanion}
+                  onChange={(e) => setShowCompanion(e.target.checked)}
                   className={`h-4 w-4 ${accentInput}`}
                 />
               </div>
@@ -1725,6 +1785,19 @@ export default function PracticeStudio({
                   )}
                 </span>
 
+                {showCompanion ? (
+                  <div className="lg:hidden shrink-0">
+                    <PipCompanion
+                      variant="compact"
+                      companion={companionState}
+                      streak={practiceState.stats.streak}
+                      hitEvent={pipHitEvent}
+                      missToken={pipMissToken}
+                      darkMode={darkMode}
+                    />
+                  </div>
+                ) : null}
+
                 <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden whitespace-nowrap">
                   <span className="truncate text-[14px] sm:text-[15px] font-semibold leading-none">
                     {kidPrompt.headline}
@@ -1820,7 +1893,8 @@ export default function PracticeStudio({
               {renderKeyboard(false)}
             </div>
           ) : (
-            <div className="relative flex flex-1 min-h-0 flex-col gap-2 overflow-hidden">
+            <div className="relative flex flex-1 min-h-0 flex-row gap-2 overflow-hidden">
+              <div className="relative flex flex-1 min-w-0 min-h-0 flex-col gap-2 overflow-hidden">
               {viewLayout === 'notation' ? (
                 <>
                   <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
@@ -1885,6 +1959,7 @@ export default function PracticeStudio({
                         scorePoints={scorePoints}
                         lastJudgement={lastJudgement}
                         milestoneText={milestoneToast}
+                        phraseSweepToken={phraseSweepToken}
                       />
                     </div>
 
@@ -1979,6 +2054,20 @@ export default function PracticeStudio({
                       ) : null}
                     </div>
                   </div>
+                </div>
+              ) : null}
+              </div>
+
+              {showCompanion ? (
+                <div className="hidden lg:flex w-[148px] xl:w-[160px] shrink-0 h-full min-h-0">
+                  <PipCompanion
+                    variant="alcove"
+                    companion={companionState}
+                    streak={practiceState.stats.streak}
+                    hitEvent={pipHitEvent}
+                    missToken={pipMissToken}
+                    darkMode={darkMode}
+                  />
                 </div>
               ) : null}
             </div>

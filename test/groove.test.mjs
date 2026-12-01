@@ -110,3 +110,138 @@ test('computeVisualHoldDurationMs and ribbon constants enforce ratio, bounds, an
   assert.equal(computeVisualHoldDurationMs(1, 0.1), 1400);
   assert.equal(computeVisualHoldDurationMs(0.8, 0), 520);
 });
+
+test('stageIntensityForStreak and stageTierLabel map streak tiers cleanly', async () => {
+  const { stageIntensityForStreak, stageTierLabel } = await loadGrooveModule();
+
+  assert.equal(stageIntensityForStreak(0), 0);
+  assert.equal(stageIntensityForStreak(4), 0);
+  assert.equal(stageIntensityForStreak(5), 0.34);
+  assert.equal(stageIntensityForStreak(9), 0.34);
+  assert.equal(stageIntensityForStreak(10), 0.67);
+  assert.equal(stageIntensityForStreak(19), 0.67);
+  assert.equal(stageIntensityForStreak(20), 1);
+  assert.equal(stageIntensityForStreak(42), 1);
+
+  assert.equal(stageTierLabel(0), 'Warm-Up');
+  assert.equal(stageTierLabel(4), 'Warm-Up');
+  assert.equal(stageTierLabel(5), 'Starlight · 2x');
+  assert.equal(stageTierLabel(9), 'Starlight · 2x');
+  assert.equal(stageTierLabel(10), 'Aurora · 3x');
+  assert.equal(stageTierLabel(19), 'Aurora · 3x');
+  assert.equal(stageTierLabel(20), 'Encore · 4x');
+});
+
+test('deriveCompanionState covers idle, happy, cheering, encore, calm, celebrating, and listen', async () => {
+  const { deriveCompanionState } = await loadGrooveModule();
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 0,
+      lastFeedbackStatus: 'idle',
+      finished: false,
+      mode: 'wait',
+      running: false,
+    }),
+    { mood: 'idle', whisper: 'Play when ready', hasCrest: false, stageLabel: 'Warm-Up' },
+  );
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 2,
+      lastFeedbackStatus: 'hit',
+      finished: false,
+      mode: 'wait',
+      running: false,
+    }),
+    { mood: 'happy', whisper: 'Clean note', hasCrest: false, stageLabel: 'Warm-Up' },
+  );
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 5,
+      lastFeedbackStatus: 'hit',
+      finished: false,
+      mode: 'wait',
+      running: false,
+    }),
+    { mood: 'cheering', whisper: 'Lovely phrasing', hasCrest: true, stageLabel: 'Starlight · 2x' },
+  );
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 10,
+      lastFeedbackStatus: 'hit',
+      finished: false,
+      mode: 'tempo',
+      running: true,
+    }),
+    { mood: 'encore', whisper: 'Shining music', hasCrest: true, stageLabel: 'Aurora · 3x' },
+  );
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 20,
+      lastFeedbackStatus: 'hit',
+      finished: false,
+      mode: 'tempo',
+      running: true,
+    }),
+    { mood: 'encore', whisper: 'Concert magic', hasCrest: true, stageLabel: 'Encore · 4x' },
+  );
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 4,
+      lastFeedbackStatus: 'miss',
+      finished: false,
+      mode: 'wait',
+      running: false,
+    }),
+    { mood: 'calm', whisper: 'Take your time', hasCrest: false, stageLabel: 'Warm-Up' },
+  );
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 7,
+      lastFeedbackStatus: 'miss',
+      finished: false,
+      mode: 'tempo',
+      running: true,
+    }),
+    { mood: 'calm', whisper: 'Take your time', hasCrest: true, stageLabel: 'Starlight · 2x' },
+  );
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 0,
+      lastFeedbackStatus: 'idle',
+      finished: false,
+      mode: 'listen',
+      running: false,
+    }),
+    { mood: 'idle', whisper: 'Ready when you are', hasCrest: false, stageLabel: 'Warm-Up' },
+  );
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 0,
+      lastFeedbackStatus: 'idle',
+      finished: false,
+      mode: 'listen',
+      running: true,
+    }),
+    { mood: 'happy', whisper: 'Listening along', hasCrest: false, stageLabel: 'Warm-Up' },
+  );
+
+  assert.deepEqual(
+    deriveCompanionState({
+      streak: 12,
+      lastFeedbackStatus: 'hit',
+      finished: true,
+      mode: 'wait',
+      running: false,
+    }),
+    { mood: 'celebrating', whisper: 'Proud recital', hasCrest: true, stageLabel: 'Aurora · 3x' },
+  );
+});

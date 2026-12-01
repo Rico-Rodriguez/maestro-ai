@@ -89,3 +89,69 @@ export function computeSongRank(accuracyPct: number): SongRank {
   if (accuracyPct >= 75) return 'B';
   return 'C';
 }
+
+export type CompanionMood = 'idle' | 'happy' | 'cheering' | 'encore' | 'calm' | 'celebrating';
+
+export type CompanionState = {
+  mood: CompanionMood;
+  whisper: string;
+  hasCrest: boolean;
+  stageLabel: string;
+};
+
+export function stageIntensityForStreak(streak: number): number {
+  if (streak >= 20) return 1;
+  if (streak >= 10) return 0.67;
+  if (streak >= 5) return 0.34;
+  return 0;
+}
+
+export function stageTierLabel(streak: number): string {
+  if (streak >= 20) return 'Encore · 4x';
+  if (streak >= 10) return 'Aurora · 3x';
+  if (streak >= 5) return 'Starlight · 2x';
+  return 'Warm-Up';
+}
+
+export function deriveCompanionState({
+  streak,
+  lastFeedbackStatus,
+  finished,
+  mode,
+  running,
+}: {
+  streak: number;
+  lastFeedbackStatus: 'idle' | 'hit' | 'miss';
+  finished: boolean;
+  mode: PracticeMode;
+  running: boolean;
+}): CompanionState {
+  const stageLabel = stageTierLabel(streak);
+  if (finished) {
+    return { mood: 'celebrating', whisper: 'Proud recital', hasCrest: true, stageLabel };
+  }
+  if (mode === 'listen') {
+    return {
+      mood: running ? 'happy' : 'idle',
+      whisper: running ? 'Listening along' : 'Ready when you are',
+      hasCrest: false,
+      stageLabel,
+    };
+  }
+  if (lastFeedbackStatus === 'miss') {
+    return { mood: 'calm', whisper: 'Take your time', hasCrest: streak >= 5, stageLabel };
+  }
+  if (streak >= 20) {
+    return { mood: 'encore', whisper: 'Concert magic', hasCrest: true, stageLabel };
+  }
+  if (streak >= 10) {
+    return { mood: 'encore', whisper: 'Shining music', hasCrest: true, stageLabel };
+  }
+  if (streak >= 5) {
+    return { mood: 'cheering', whisper: 'Lovely phrasing', hasCrest: true, stageLabel };
+  }
+  if (lastFeedbackStatus === 'hit') {
+    return { mood: 'happy', whisper: 'Clean note', hasCrest: false, stageLabel };
+  }
+  return { mood: 'idle', whisper: 'Play when ready', hasCrest: false, stageLabel };
+}
