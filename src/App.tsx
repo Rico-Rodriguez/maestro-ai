@@ -302,6 +302,7 @@ export default function App() {
   }, []);
 
   const hasDeviceActive = midiDevices.length > 0 || micActive;
+  const isPracticeLocked = tab === 'practice' && !showSettings;
 
   const headerButtonClass = darkMode
     ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22] text-[#f3eaf0] hover:bg-[#2a2430]'
@@ -315,28 +316,29 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen transition-colors duration-150 ${
-        darkMode ? 'bg-[#17131a] text-[#f3eaf0]' : 'bg-[#fbf5f1] text-[#2a1d22]'
-      }`}
+      className={`w-full max-w-full overflow-x-clip flex flex-col transition-colors duration-150 ${
+        isPracticeLocked ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
+      } ${darkMode ? 'bg-[#17131a] text-[#f3eaf0]' : 'bg-[#fbf5f1] text-[#2a1d22]'}`}
     >
       <header
-        className={`sticky top-0 z-30 border-b ${
+        className={`sticky top-0 z-30 shrink-0 relative border-b ${
           darkMode
             ? 'border-[#f3eaf0]/[0.08] bg-[#17131a]/95'
             : 'border-[#2a1d22]/[0.08] bg-[#fbf5f1]/95'
         } backdrop-blur-sm`}
       >
-        <div className="mx-auto flex h-14 max-w-[1440px] flex-nowrap items-center justify-between gap-1.5 px-3 sm:gap-3 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-[1440px] flex-nowrap items-center justify-between gap-1 px-2 sm:gap-3 sm:px-6">
           <button
             type="button"
             onClick={() => {
               setTab('library');
               setShowSettings(false);
             }}
+            aria-label="Maestro Home"
             className="flex shrink-0 items-center gap-1.5 text-left sm:gap-2.5"
           >
             <PianoMark />
-            <span className="text-[15px] font-semibold leading-none tracking-[-0.01em] sm:text-[17px]">
+            <span className="hidden text-[15px] font-semibold leading-none tracking-[-0.01em] min-[430px]:inline sm:text-[17px]">
               Maestro
             </span>
           </button>
@@ -420,12 +422,12 @@ export default function App() {
                     }`}
                   />
                   <Mic className="h-4 w-4 shrink-0" strokeWidth={1.5} />
-                  <span className="max-w-[68px] truncate font-mono text-xs tabular-nums sm:max-w-none">
+                  <span className="w-[52px] sm:w-[68px] truncate text-left font-mono text-xs tabular-nums">
                     {micPitch ? micPitch.name : 'Listening'}
                   </span>
                   <span
                     aria-hidden="true"
-                    className={`h-1.5 w-6 overflow-hidden rounded-full ${
+                    className={`hidden min-[420px]:block h-1.5 w-6 overflow-hidden rounded-full ${
                       darkMode ? 'bg-[#2a2430]' : 'bg-[#f6ebe6]'
                     }`}
                   >
@@ -478,59 +480,75 @@ export default function App() {
           </nav>
         </div>
 
-        {pdfNotice ? (
-          <div
-            className={`border-t px-4 py-2 text-center text-xs font-medium ${
-              darkMode
-                ? 'border-[#e5484d]/30 bg-[#e5484d]/10 text-[#e5484d]'
-                : 'border-[#dc2626]/20 bg-[#dc2626]/10 text-[#dc2626]'
-            }`}
-          >
-            {pdfNotice}
-          </div>
-        ) : null}
-        {micError ? (
-          <div
-            className={`flex items-center justify-center gap-2 border-t px-4 py-2 text-xs font-medium ${
-              darkMode
-                ? 'border-[#e5484d]/30 bg-[#e5484d]/10 text-[#e5484d]'
-                : 'border-[#dc2626]/20 bg-[#dc2626]/10 text-[#dc2626]'
-            }`}
-          >
-            <span>{micError}</span>
-            <button
-              type="button"
-              onClick={() => setMicError(null)}
-              aria-label="Dismiss microphone notice"
-              className="rounded-[8px] p-1 hover:bg-black/5"
-            >
-              <X className="h-4 w-4" strokeWidth={1.5} />
-            </button>
-          </div>
-        ) : null}
-        {midiNotice ? (
-          <div
-            className={`flex items-center justify-center gap-2 border-t px-4 py-2 text-xs font-medium ${
-              darkMode
-                ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22] text-[#b9a9b4]'
-                : 'border-[#2a1d22]/[0.08] bg-[#f6ebe6] text-[#6b5560]'
-            }`}
-          >
-            <span>{midiNotice}</span>
-            <button
-              type="button"
-              onClick={() => setMidiNotice(null)}
-              aria-label="Dismiss MIDI notice"
-              className="rounded-[8px] p-1 hover:bg-black/5"
-            >
-              <X className="h-4 w-4" strokeWidth={1.5} />
-            </button>
+        {pdfNotice || micError || midiNotice ? (
+          <div className="pointer-events-none absolute inset-x-0 top-full z-40">
+            {pdfNotice ? (
+              <div
+                className={`pointer-events-auto border-b px-4 py-2 text-center text-xs font-medium ${
+                  darkMode
+                    ? 'border-[#e5484d]/30 bg-[#1f1a22] text-[#e5484d]'
+                    : 'border-[#dc2626]/20 bg-[#fffdfb] text-[#dc2626]'
+                }`}
+              >
+                {pdfNotice}
+              </div>
+            ) : null}
+            {micError ? (
+              <div
+                className={`pointer-events-auto flex items-center justify-center gap-2 border-b px-4 py-2 text-xs font-medium ${
+                  darkMode
+                    ? 'border-[#e5484d]/30 bg-[#1f1a22] text-[#e5484d]'
+                    : 'border-[#dc2626]/20 bg-[#fffdfb] text-[#dc2626]'
+                }`}
+              >
+                <span>{micError}</span>
+                <button
+                  type="button"
+                  onClick={() => setMicError(null)}
+                  aria-label="Dismiss microphone notice"
+                  className="rounded-[8px] p-1 hover:bg-black/5"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.5} />
+                </button>
+              </div>
+            ) : null}
+            {midiNotice ? (
+              <div
+                className={`pointer-events-auto flex items-center justify-center gap-2 border-b px-4 py-2 text-xs font-medium ${
+                  darkMode
+                    ? 'border-[#f3eaf0]/[0.08] bg-[#1f1a22] text-[#b9a9b4]'
+                    : 'border-[#2a1d22]/[0.08] bg-[#f6ebe6] text-[#6b5560]'
+                }`}
+              >
+                <span>{midiNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setMidiNotice(null)}
+                  aria-label="Dismiss MIDI notice"
+                  className="rounded-[8px] p-1 hover:bg-black/5"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.5} />
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </header>
 
-      <main className="px-4 py-4 sm:px-6 sm:py-6">
-        <div className={tab === 'practice' ? '' : 'hidden'}>
+      <main
+        className={
+          isPracticeLocked
+            ? 'practice-viewport-main flex flex-1 min-h-0 flex-col overflow-hidden px-2 py-2 sm:px-4 sm:py-2.5'
+            : 'flex-1 px-4 py-4 sm:px-6 sm:py-6'
+        }
+      >
+        <div
+          className={
+            tab === 'practice'
+              ? 'flex flex-1 min-h-0 flex-col overflow-hidden'
+              : 'hidden'
+          }
+        >
           <PracticeStudio
             score={activeScore}
             sessionScores={sessionScores}

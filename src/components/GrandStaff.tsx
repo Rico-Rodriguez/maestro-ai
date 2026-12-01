@@ -30,6 +30,7 @@ export interface GrandStaffProps {
   onPreviewPitch?: (pitch: number) => void;
   darkMode: boolean;
   colorMode?: ColorMode;
+  compact?: boolean;
 }
 
 interface MeasureSpan {
@@ -255,6 +256,7 @@ export function GrandStaff({
   onPreviewPitch,
   darkMode: _studioDarkMode,
   colorMode = 'hands',
+  compact = false,
 }: GrandStaffProps) {
   const fadeGradId = useId();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -646,6 +648,7 @@ export function GrandStaff({
     <div
       className={[
         'w-full overflow-hidden rounded-2xl border shadow-inner transition-colors',
+        compact ? 'flex flex-1 h-full min-h-0 flex-col' : '',
         paperMode
           ? 'border-stone-300/90 bg-[#faf7f0] text-stone-800'
           : 'border-stone-800 bg-[#1c1917] text-stone-200',
@@ -653,7 +656,7 @@ export function GrandStaff({
     >
       <div
         className={[
-          'flex h-8 items-center justify-between gap-2 border-b px-3 text-[11px]',
+          'flex h-8 shrink-0 items-center justify-between gap-2 border-b px-3 text-[11px]',
           paperMode
             ? 'border-stone-300/75 bg-[#f3efe6] text-stone-700'
             : 'border-stone-800 bg-stone-900 text-stone-300',
@@ -735,7 +738,11 @@ export function GrandStaff({
           pauseAutoFollow();
         }}
         style={{ scrollBehavior: 'auto' }}
-        className="w-full overflow-x-auto overscroll-x-contain touch-pan-x"
+        className={
+          compact
+            ? 'w-full min-h-0 flex-1 overflow-x-auto overflow-y-auto overscroll-x-contain touch-pan-x'
+            : 'w-full overflow-x-auto overscroll-x-contain touch-pan-x'
+        }
       >
         <div className="relative" style={{ width: svgWidth, height: SVG_HEIGHT }}>
           <svg
