@@ -38,11 +38,14 @@ export type PracticeState = {
   stats: PracticeStats;
   finished: boolean;
   lastFeedback: { status: 'idle' | 'hit' | 'miss'; text: string };
+  awaitingRelease: boolean;
+  heldChordPitches: number[];
 };
 
 export type PracticeAction =
   | { type: 'tick'; dtSec: number; tempo?: number }
   | { type: 'noteOn'; pitch: number; timeMs?: number }
+  | { type: 'noteOff'; pitch: number }
   | { type: 'seek'; beat: number }
   | { type: 'setRunning'; running: boolean }
   | { type: 'setMode'; mode: PracticeMode }
@@ -199,6 +202,8 @@ export function createPracticeState(
     stats: emptyStats(),
     finished: false,
     lastFeedback: { status: 'idle', text: idleText(mode) },
+    awaitingRelease: false,
+    heldChordPitches: [],
   };
 }
 
@@ -211,6 +216,8 @@ function wrapToLoopStart(state: PracticeState, score: Score): PracticeState {
     cursor,
     grades: clearGradesFromBeat(state.grades, state.chords, startBeat),
     finished: false,
+    awaitingRelease: false,
+    heldChordPitches: [],
   };
 }
 
@@ -221,9 +228,23 @@ function advanceWaitChord(state: PracticeState, score: Score): PracticeState {
     return wrapToLoopStart(state, score);
   }
   if (!next) {
-    return { ...state, beat: state.chords[state.cursor].endBeat, cursor, finished: true, running: false };
+    return {
+      ...state,
+      beat: state.chords[state.cursor].endBeat,
+      cursor,
+      finished: true,
+      running: false,
+      awaitingRelease: false,
+      heldChordPitches: [],
+    };
   }
-  return { ...state, beat: next.onset, cursor };
+  return {
+    ...state,
+    beat: next.onset,
+    cursor,
+    awaitingRelease: false,
+    heldChordPitches: [],
+  };
 }
 
 function reduceTick(
@@ -354,11 +375,31 @@ function reduceNoteOn(state: PracticeState, pitch: number, score: Score): Practi
   const bpb = beatsPerMeasure(score);
 
   if (state.mode === 'wait') {
+    if (state.awaitingRelease) {
+      const nextState = advanceWaitChord(state, score);
+      const nextChord = nextState.chords[nextState.cursor];
+      if (!nextState.finished && nextChord && nextChord.notes.some((n) => n.pitch === pitch)) {
+        return reduceNoteOn(
+          { ...nextState, awaitingRelease: false, heldChordPitches: [] },
+          pitch,
+          score,
+        );
+      }
+      if (state.heldChordPitches.includes(pitch)) {
+        return state;
+      }
+      const activeChord = state.chords[state.cursor];
+      return activeChord ? recordWrongNote(state, activeChord.measure) : state;
+    }
+
     const chord = state.chords[state.cursor];
     if (!chord) return state;
 
     const match = chord.notes.find((note) => note.pitch === pitch && state.grades[note.id] === undefined);
     if (!match) {
+      if (state.heldChordPitches.includes(pitch)) {
+        return state;
+      }
       return recordWrongNote(state, chord.measure);
     }
 
@@ -366,6 +407,9 @@ function reduceNoteOn(state: PracticeState, pitch: number, score: Score): Practi
       ...state.grades,
       [match.id]: { status: 'hit', deltaMs: 0 },
     };
+    const nextHeld = state.heldChordPitches.includes(pitch)
+      ? state.heldChordPitches
+      : [...state.heldChordPitches, pitch];
     const nextStreak = state.stats.streak + 1;
     const nextStats: PracticeStats = {
       ...state.stats,
@@ -381,11 +425,18 @@ function reduceNoteOn(state: PracticeState, pitch: number, score: Score): Practi
         grades: nextGrades,
         stats: nextStats,
         lastFeedback: feedback,
+        heldChordPitches: nextHeld,
       };
     }
 
-    const graded = { ...state, grades: nextGrades, stats: nextStats, lastFeedback: feedback };
-    return advanceWaitChord(graded, score);
+    return {
+      ...state,
+      grades: nextGrades,
+      stats: nextStats,
+      lastFeedback: feedback,
+      awaitingRelease: true,
+      heldChordPitches: nextHeld,
+    };
   }
 
   let matchedChord: ChordGroup | null = null;
@@ -441,6 +492,18 @@ function reduceNoteOn(state: PracticeState, pitch: number, score: Score): Practi
   };
 }
 
+function reduceNoteOff(state: PracticeState, pitch: number, score: Score): PracticeState {
+  const nextHeld = state.heldChordPitches.filter((p) => p !== pitch);
+  const changed = nextHeld.length !== state.heldChordPitches.length;
+  if (!changed && !state.awaitingRelease) {
+    return state;
+  }
+  if (state.mode === 'wait' && state.awaitingRelease && nextHeld.length === 0) {
+    return advanceWaitChord({ ...state, awaitingRelease: false, heldChordPitches: [] }, score);
+  }
+  return changed ? { ...state, heldChordPitches: nextHeld } : state;
+}
+
 export function reducePractice(
   state: PracticeState,
   action: PracticeAction,
@@ -453,6 +516,9 @@ export function reducePractice(
     case 'noteOn':
       return reduceNoteOn(state, action.pitch, score);
 
+    case 'noteOff':
+      return reduceNoteOff(state, action.pitch, score);
+
     case 'seek': {
       const beat = Math.max(0, action.beat);
       const cursor = findCursorForBeat(state.chords, beat);
@@ -462,6 +528,8 @@ export function reducePractice(
         cursor,
         grades: clearGradesFromBeat(state.grades, state.chords, beat),
         finished: false,
+        awaitingRelease: false,
+        heldChordPitches: [],
       };
     }
 
@@ -475,10 +543,17 @@ export function reducePractice(
           grades: {},
           finished: false,
           running: true,
+          awaitingRelease: false,
+          heldChordPitches: [],
         };
       }
       if (action.running === state.running) return state;
-      return { ...state, running: action.running };
+      return {
+        ...state,
+        running: action.running,
+        awaitingRelease: false,
+        heldChordPitches: [],
+      };
     }
 
     case 'setMode': {
@@ -487,6 +562,8 @@ export function reducePractice(
         ...state,
         mode: action.mode,
         lastFeedback: { status: 'idle', text: idleText(action.mode) },
+        awaitingRelease: false,
+        heldChordPitches: [],
       };
     }
 
@@ -503,6 +580,8 @@ export function reducePractice(
         chords,
         cursor,
         finished: false,
+        awaitingRelease: false,
+        heldChordPitches: [],
       };
     }
 
@@ -516,7 +595,12 @@ export function reducePractice(
       const nextLoop = { enabled, startMeasure, endMeasure };
 
       if (!enabled) {
-        return { ...state, loop: nextLoop };
+        return {
+          ...state,
+          loop: nextLoop,
+          awaitingRelease: false,
+          heldChordPitches: [],
+        };
       }
 
       const { startBeat, endBeat } = measureRangeBeats(nextLoop, score);
@@ -528,9 +612,16 @@ export function reducePractice(
           cursor: findCursorForBeat(state.chords, startBeat),
           grades: clearGradesFromBeat(state.grades, state.chords, startBeat),
           finished: false,
+          awaitingRelease: false,
+          heldChordPitches: [],
         };
       }
-      return { ...state, loop: nextLoop };
+      return {
+        ...state,
+        loop: nextLoop,
+        awaitingRelease: false,
+        heldChordPitches: [],
+      };
     }
 
     case 'reset': {

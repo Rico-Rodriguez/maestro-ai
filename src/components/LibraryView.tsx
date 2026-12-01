@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -44,8 +44,14 @@ import {
   TODDLER_SONGS,
 } from '../music/toddler-songs';
 import type { Score } from '../music/types';
+import {
+  loadPassportState,
+  PASSPORT_CHARMS,
+  type PassportState,
+} from '../practice/passport';
 import { renderScorePdf } from '../score-pdf.mjs';
 import { getKeyStickerColor } from './note-colors';
+import { MasteryRing, MelodyStars, PassportCharmIcon } from './PassportBadges';
 
 export interface SavedMuseScore {
   scoreId: string;
@@ -82,6 +88,8 @@ const DIFFICULTY_OPTIONS: ReadonlyArray<{ value?: DifficultyTag; label: string }
   { value: 'medium', label: 'Medium' },
   { value: 'hard', label: 'Hard' },
 ];
+
+const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 
 function pdfFileName(title: string): string {
   const cleaned = title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').trim() || 'score';
@@ -153,7 +161,21 @@ export default function LibraryView({
   const [pdfBusyKey, setPdfBusyKey] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [failedArtIds, setFailedArtIds] = useState<Record<string, boolean>>({});
+  const [passport, setPassport] = useState<PassportState>(() => loadPassportState());
+  const [passportOpen, setPassportOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const refreshPassport = () => setPassport(loadPassportState());
+    window.addEventListener('focus', refreshPassport);
+    return () => window.removeEventListener('focus', refreshPassport);
+  }, []);
+
+  const earnedCharmCount = useMemo(
+    () => PASSPORT_CHARMS.filter((charm) => passport.charms[charm.id] !== undefined).length,
+    [passport.charms],
+  );
+  const litDaySet = useMemo(() => new Set(passport.litDays), [passport.litDays]);
 
   const commitOrgState = (updater: (prev: LibraryOrgState) => LibraryOrgState) => {
     setOrgState((prev) => {
@@ -332,18 +354,180 @@ export default function LibraryView({
   return (
     <div className="mx-auto max-w-[1440px] space-y-8 py-2">
       <section className="space-y-4">
-        <div>
-          <h2 className="text-xl font-semibold tracking-[-0.01em]">Starter songs</h2>
-          <p className={`mt-1 text-[13px] ${secondaryText}`}>
-            White-key melodies for early practice
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-semibold tracking-[-0.01em]">Starter songs</h2>
+            <p className={`mt-1 text-[13px] ${secondaryText}`}>
+              White-key melodies for early practice
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPassportOpen((prev) => !prev)}
+            aria-expanded={passportOpen}
+            className={`inline-flex h-10 items-center gap-2.5 rounded-[12px] border px-3.5 text-[13px] font-medium transition-colors duration-150 ${
+              passportOpen ? primaryBtn + ' border-transparent' : subtleBtn
+            }`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="h-4 w-4 shrink-0"
+              fill={passportOpen ? 'currentColor' : '#f59e0b'}
+              stroke={passportOpen ? 'currentColor' : '#d97706'}
+              strokeWidth={1.6}
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polygon points="12 2.4 14.95 8.38 21.55 9.34 16.77 14 17.9 20.57 12 17.46 6.1 20.57 7.23 14 2.45 9.34 9.05 8.38 12 2.4" />
+            </svg>
+            <span className="font-semibold">My Passport</span>
+            <span
+              className={`font-mono text-xs tabular-nums ${
+                passportOpen ? 'opacity-90' : secondaryText
+              }`}
+            >
+              {earnedCharmCount}/8 charms · {passport.litDays.length}/7 days
+            </span>
+            {passportOpen ? (
+              <ChevronUp className="h-4 w-4" strokeWidth={1.5} />
+            ) : (
+              <ChevronDown className="h-4 w-4" strokeWidth={1.5} />
+            )}
+          </button>
         </div>
+
+        {passportOpen ? (
+          <div className={`space-y-6 rounded-[20px] border p-5 ${cardSurface}`}>
+            <div className="space-y-3">
+              <div>
+                <h3 className="text-base font-semibold">This Week at the Piano</h3>
+                <p className={`mt-1 text-[13px] ${secondaryText}`}>
+                  Each day you play lights a star in your sky. Missing a day never erases your stars.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-7 gap-2">
+                {WEEKDAY_LABELS.map((dayLabel, dayIdx) => {
+                  const lit = litDaySet.has(dayIdx);
+                  return (
+                    <div
+                      key={dayLabel}
+                      className={`flex flex-col items-center justify-center gap-1.5 rounded-[12px] border py-2.5 ${
+                        lit
+                          ? darkMode
+                            ? 'border-[#f59e0b]/40 bg-[#f59e0b]/10'
+                            : 'border-[#f59e0b]/40 bg-[#fffbeb]'
+                          : darkMode
+                            ? 'border-[#f3eaf0]/[0.08] bg-[#17131a]'
+                            : 'border-[#2a1d22]/[0.08] bg-[#fbf5f1]'
+                      }`}
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        width={20}
+                        height={20}
+                        aria-hidden="true"
+                      >
+                        <polygon
+                          points="12 2.4 14.95 8.38 21.55 9.34 16.77 14 17.9 20.57 12 17.46 6.1 20.57 7.23 14 2.45 9.34 9.05 8.38 12 2.4"
+                          fill={lit ? '#f59e0b' : 'none'}
+                          stroke={lit ? '#d97706' : darkMode ? '#52475a' : '#c9b9b0'}
+                          strokeWidth={1.6}
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          lit ? (darkMode ? 'text-[#fcd34d]' : 'text-[#b45309]') : mutedText
+                        }`}
+                      >
+                        {dayLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className={`space-y-3 border-t pt-5 ${hairlineBorder}`}>
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="text-base font-semibold">Earned Charm Collection</h3>
+                <span className={`font-mono text-xs tabular-nums ${mutedText}`}>
+                  {earnedCharmCount}/8 collected
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {PASSPORT_CHARMS.map((charm) => {
+                  const earned = passport.charms[charm.id] !== undefined;
+                  return (
+                    <div
+                      key={charm.id}
+                      className={`flex items-start gap-3 rounded-[14px] border p-3.5 ${
+                        earned
+                          ? darkMode
+                            ? 'border-[#f3eaf0]/[0.16] bg-[#2a2430]'
+                            : 'border-[#2a1d22]/[0.12] bg-[#fffdfb]'
+                          : darkMode
+                            ? 'border-[#f3eaf0]/[0.06] bg-[#17131a]'
+                            : 'border-[#2a1d22]/[0.06] bg-[#fbf5f1]'
+                      }`}
+                    >
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border ${
+                          earned
+                            ? darkMode
+                              ? 'border-[#f3eaf0]/[0.12] bg-[#1f1a22]'
+                              : 'border-[#2a1d22]/[0.08] bg-[#fbf5f1]'
+                            : darkMode
+                              ? 'border-[#f3eaf0]/[0.06] bg-[#1f1a22]'
+                              : 'border-[#2a1d22]/[0.06] bg-[#f6ebe6]'
+                        }`}
+                      >
+                        <PassportCharmIcon
+                          charmId={charm.id}
+                          color={charm.color}
+                          earned={earned}
+                          size={22}
+                        />
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[13px] font-semibold">{charm.name}</span>
+                          <span
+                            className={`shrink-0 rounded-[6px] px-1.5 py-0.5 text-[10px] font-medium ${
+                              earned
+                                ? darkMode
+                                  ? 'bg-[#20382d] text-[#6ee7b7]'
+                                  : 'bg-[#ecfdf5] text-[#047857]'
+                                : darkMode
+                                  ? 'bg-[#2a2430] text-[#94838f]'
+                                  : 'bg-[#f6ebe6] text-[#8a7680]'
+                            }`}
+                          >
+                            {earned ? 'Earned' : 'Next'}
+                          </span>
+                        </div>
+                        <p className={`mt-1 text-xs leading-snug ${secondaryText}`}>
+                          {charm.description}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
           {TODDLER_SONGS.map((song) => {
             const isPlaying = activeScoreId === song.id;
             const previewPitches = getSongPreviewPitches(song, 6);
             const artFailed = Boolean(failedArtIds[song.id]);
+            const mastery = passport.songMastery[song.id];
             return (
               <button
                 key={song.id}
@@ -402,8 +586,20 @@ export default function LibraryView({
                     </div>
                   </div>
 
-                  {isPlaying ? (
-                    <span className={`text-xs font-medium ${accentText}`}>Playing</span>
+                  {mastery || isPlaying ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      {mastery ? (
+                        <div className="flex items-center gap-2">
+                          <MelodyStars stars={mastery.bestStars} size={13} darkMode={darkMode} />
+                          <MasteryRing accuracyPct={mastery.bestAccuracy} darkMode={darkMode} size={22} />
+                        </div>
+                      ) : (
+                        <span />
+                      )}
+                      {isPlaying ? (
+                        <span className={`text-xs font-medium ${accentText}`}>Playing</span>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
               </button>
@@ -796,6 +992,10 @@ export default function LibraryView({
               const cut = entry.score ? museScore.cutLabel(entry.score.id) : null;
               const savedDate = formatSavedDate(entry.saved?.savedAt);
               const folderLabel = folderNameMap.get(entry.folderId) ?? 'Unsorted';
+              const mastery =
+                (entry.score ? passport.songMastery[entry.score.id] : undefined) ??
+                (entry.saved ? passport.songMastery[`musescore:${entry.saved.scoreId}`] : undefined) ??
+                passport.songMastery[entry.key];
 
               return (
                 <article
@@ -882,6 +1082,13 @@ export default function LibraryView({
                     ) : null}
 
                     {cut ? <p className={`mt-1 text-xs ${mutedText}`}>{cut}</p> : null}
+
+                    {mastery ? (
+                      <div className="mt-2.5 flex items-center gap-2.5">
+                        <MelodyStars stars={mastery.bestStars} size={14} darkMode={darkMode} />
+                        <MasteryRing accuracyPct={mastery.bestAccuracy} darkMode={darkMode} size={24} />
+                      </div>
+                    ) : null}
                   </div>
 
                   {isOrganizing ? (
@@ -1033,6 +1240,10 @@ export default function LibraryView({
               const isPdfBusy = pdfBusyKey === entry.key;
               const savedDate = formatSavedDate(entry.saved?.savedAt);
               const folderLabel = folderNameMap.get(entry.folderId) ?? 'Unsorted';
+              const mastery =
+                (entry.score ? passport.songMastery[entry.score.id] : undefined) ??
+                (entry.saved ? passport.songMastery[`musescore:${entry.saved.scoreId}`] : undefined) ??
+                passport.songMastery[entry.key];
 
               return (
                 <div key={entry.key} className="p-4">
@@ -1086,6 +1297,12 @@ export default function LibraryView({
                             <span className={`font-mono text-xs tabular-nums ${mutedText}`}>
                               #{entry.saved.scoreId}
                               {savedDate ? ` · ${savedDate}` : ''}
+                            </span>
+                          ) : null}
+                          {mastery ? (
+                            <span className="inline-flex items-center gap-2">
+                              <MelodyStars stars={mastery.bestStars} size={13} darkMode={darkMode} />
+                              <MasteryRing accuracyPct={mastery.bestAccuracy} darkMode={darkMode} size={22} />
                             </span>
                           ) : null}
                         </div>

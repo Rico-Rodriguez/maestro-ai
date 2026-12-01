@@ -84,7 +84,7 @@ const STEM_LEN = 26;
 const BUFFER_BEATS = 14;
 const WINDOW_QUANT_BEATS = 4;
 const MANUAL_SCROLL_PAUSE_MS = 2400;
-const MIN_ZOOM = 0.7;
+const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 1.6;
 const ZOOM_STEP = 0.1;
 
@@ -200,6 +200,27 @@ function computeBaseBeatPx(events: readonly NoteEvent[]): number {
   return median < 0.36 || fastCount / gaps.length >= 0.2 ? 112 : 92;
 }
 
+export function computeResponsiveBeatPx({
+  containerWidth,
+  stickyWidth,
+  beatsPerMeasure,
+  baseBeatPx,
+  zoom,
+}: {
+  containerWidth: number;
+  stickyWidth: number;
+  beatsPerMeasure: number;
+  baseBeatPx: number;
+  zoom: number;
+}): number {
+  const usableWidth = Math.max(180, containerWidth - stickyWidth - 10);
+  const targetBeats = Math.max(4, beatsPerMeasure) + 0.5;
+  const fitBeatPx = Math.floor(usableWidth / targetBeats);
+  const minBeatPx = baseBeatPx >= 112 ? 50 : 42;
+  const responsiveBase = Math.max(minBeatPx, Math.min(baseBeatPx, fitBeatPx));
+  return Math.round(responsiveBase * zoom);
+}
+
 function quantizeWindow(
   scrollLeft: number,
   viewportWidth: number,
@@ -269,19 +290,30 @@ export function GrandStaff({
 
   const [staffScale, setStaffScale] = useState(1);
   const staffScaleRef = useRef(1);
+  const [containerWidth, setContainerWidth] = useState(960);
   const [paperMode, setPaperMode] = useState(true);
   const [showNoteNames, setShowNoteNames] = useState(false);
   const [zoom, setZoom] = useState(1.0);
 
-  const baseBeatPx = useMemo(() => computeBaseBeatPx(score.events), [score.events]);
-  const beatPx = Math.round(baseBeatPx * zoom);
-
   const keySigSf = score.keySignatures[0]?.sf ?? 0;
   const keySigCount = Math.min(7, Math.abs(Math.round(keySigSf)));
-  const keySigStartX = 56;
+  const keySigStartX = 48;
   const timeSigX = keySigStartX + keySigCount * 8.5 + (keySigCount > 0 ? 6 : 0);
-  const stickyWidth = Math.round(timeSigX + 32);
-  const leftMargin = stickyWidth + 16;
+  const stickyWidth = Math.round(timeSigX + 22);
+  const leftMargin = stickyWidth + 10;
+
+  const baseBeatPx = useMemo(() => computeBaseBeatPx(score.events), [score.events]);
+  const beatsPerMeasure = useMemo(() => {
+    const [num, den] = score.timeSignature;
+    return Math.max(1, num * (4 / Math.max(1, den)));
+  }, [score.timeSignature]);
+  const beatPx = computeResponsiveBeatPx({
+    containerWidth,
+    stickyWidth,
+    beatsPerMeasure,
+    baseBeatPx,
+    zoom,
+  });
 
   const totalBeats = useMemo(() => {
     let maxEnd = score.totalBeats || 0;
@@ -324,6 +356,10 @@ export function GrandStaff({
     const el = scrollContainerRef.current;
     if (!el) return;
     const fitStaff = () => {
+      const width = el.clientWidth;
+      if (width > 0) {
+        setContainerWidth((prev) => (Math.abs(prev - width) >= 2 ? width : prev));
+      }
       const scale = compact ? Math.max(0.01, Math.min(1, el.clientHeight / SVG_HEIGHT)) : 1;
       staffScaleRef.current = scale;
       setStaffScale(scale);
@@ -390,7 +426,7 @@ export function GrandStaff({
         const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
         const targetScroll = Math.max(
           0,
-          Math.min(maxScroll, px * staffScaleRef.current - sticky - viewportW * 0.20),
+          Math.min(maxScroll, px * staffScaleRef.current - sticky - viewportW * 0.10),
         );
         const diff = targetScroll - container.scrollLeft;
         if (Math.abs(diff) <= 40) {

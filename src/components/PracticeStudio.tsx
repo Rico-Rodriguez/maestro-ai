@@ -51,7 +51,6 @@ import {
 import {
   computeSongRank,
   computeVisualHoldDurationMs,
-  deriveCompanionState,
   judgeHit,
   milestoneForStreak,
   multiplierForStreak,
@@ -60,11 +59,20 @@ import {
   RIBBON_HOLD_MIN_BEATS,
   type HitJudgement,
 } from '../practice/groove';
+import {
+  loadPassportState,
+  PASSPORT_CHARMS,
+  recordSongCompletion,
+  savePassportState,
+  stampPassportCharm,
+  type PassportCharmId,
+} from '../practice/passport';
 import FallingNotesCanvas, { type HoldTrail } from './FallingNotesCanvas';
 import GrandStaff from './GrandStaff';
 import { computeSeedWindowLimit, deriveKidPrompt } from './kid-feedback';
 import type { SavedMuseScore } from './LibraryView';
 import { gardenFromGrades, getKeyStickerColor, type ColorMode } from './note-colors';
+import { MelodyStars, PassportCharmIcon } from './PassportBadges';
 import {
   autoOctaveShiftForPitches,
   buildPianoLayout,
@@ -74,7 +82,6 @@ import {
   type PianoRangeMode,
 } from './piano-geometry';
 import PianoKeyboard from './PianoKeyboard';
-import PipCompanion from './PipCompanion';
 
 export type StudioViewLayout = 'combined' | 'falling' | 'notation';
 
@@ -130,6 +137,8 @@ const EMPTY_PRACTICE_STATE: PracticeState = {
   },
   finished: false,
   lastFeedback: { status: 'idle', text: 'Open a score to begin' },
+  awaitingRelease: false,
+  heldChordPitches: [],
 };
 
 const VOICE_OPTIONS: readonly { id: InstrumentVoice; label: string }[] = [
@@ -300,11 +309,16 @@ export default function PracticeStudio({
   const [scorePoints, setScorePoints] = useState(0);
   const [lastJudgement, setLastJudgement] = useState<{ text: HitJudgement; token: number } | null>(null);
   const [milestoneToast, setMilestoneToast] = useState<{ text: string; token: number } | null>(null);
-  const [showCompanion, setShowCompanion] = useState(true);
-  const [pipHitEvent, setPipHitEvent] = useState<{ color: string; token: number } | null>(null);
-  const [pipMissToken, setPipMissToken] = useState(0);
   const [phraseSweepToken, setPhraseSweepToken] = useState(0);
+  const [ceremonyState, setCeremonyState] = useState<{
+    starsEarned: 1 | 2 | 3;
+    recommendedCharmId: PassportCharmId;
+    stampedCharmId: PassportCharmId | null;
+  } | null>(null);
   const hadMissOnChordRef = useRef(false);
+  const hadLongHoldRef = useRef(false);
+  const viewLayoutRef = useRef(viewLayout);
+  viewLayoutRef.current = viewLayout;
 
 
   const scoreRef = useRef<Score | null>(score);
@@ -358,7 +372,9 @@ export default function PracticeStudio({
   const dispatchPractice = useCallback((action: PracticeAction): PracticeState => {
     const activeScore = scoreRef.current;
     if (!activeScore) return practiceStateRef.current;
-    if (action.type !== 'tick' && action.type !== 'noteOn') holdTrails.current.clear();
+    if (action.type !== 'tick' && action.type !== 'noteOn' && action.type !== 'noteOff') {
+      holdTrails.current.clear();
+    }
     const next = reducePractice(practiceStateRef.current, action, activeScore);
     practiceStateRef.current = next;
     setPracticeState(next);
@@ -426,10 +442,10 @@ export default function PracticeStudio({
     setScorePoints(0);
     setLastJudgement(null);
     setMilestoneToast(null);
-    setPipHitEvent(null);
-    setPipMissToken(0);
     setPhraseSweepToken(0);
+    setCeremonyState(null);
     hadMissOnChordRef.current = false;
+    hadLongHoldRef.current = false;
     const nextMode = chooseSmartRangeMode({
       minPitch: score?.minPitch,
       maxPitch: score?.maxPitch,
@@ -486,9 +502,10 @@ export default function PracticeStudio({
   useEffect(() => {
     if (!practiceState.finished) {
       prevFinishedRef.current = false;
+      setCeremonyState(null);
       return;
     }
-    if (!prevFinishedRef.current && practiceState.mode !== 'listen') {
+    if (!prevFinishedRef.current && practiceState.mode !== 'listen' && score) {
       prevFinishedRef.current = true;
       clearCelebrationTimers();
       void pianoEngine.unlockFromGesture();
@@ -502,8 +519,27 @@ export default function PracticeStudio({
         }, idx * 110);
         celebrationTimersRef.current.push(onTimer);
       });
+
+      const finishedState = practiceStateRef.current;
+      const finalAccuracy = getAccuracyPercent(finishedState.stats);
+      const completion = recordSongCompletion(loadPassportState(), {
+        songId: score.id,
+        accuracyPct: finalAccuracy,
+        bestStreak: finishedState.stats.bestStreak,
+        mode: finishedState.mode,
+        viewLayout: viewLayoutRef.current,
+        handFilter: finishedState.handFilter,
+        pitchSpanSemitones: Math.max(0, score.maxPitch - score.minPitch),
+        hadLongHold: hadLongHoldRef.current,
+      });
+      savePassportState(completion.state);
+      setCeremonyState({
+        starsEarned: completion.starsEarned,
+        recommendedCharmId: completion.recommendedCharmId,
+        stampedCharmId: null,
+      });
     }
-  }, [practiceState.finished, practiceState.mode, clearCelebrationTimers]);
+  }, [practiceState.finished, practiceState.mode, score, clearCelebrationTimers]);
 
   useEffect(() => {
     schedulerRef.current?.updateConfig({
@@ -604,9 +640,6 @@ export default function PracticeStudio({
           if (prev.mode === 'wait' && next.stats.wrongNotes > prev.stats.wrongNotes) {
             setWiggleToken((w) => w + 1);
           }
-          if (next.stats.wrongNotes > prev.stats.wrongNotes) {
-            setPipMissToken((m) => m + 1);
-          }
           if (next.stats.wrongNotes > prev.stats.wrongNotes || next.stats.misses > prev.stats.misses) {
             hadMissOnChordRef.current = true;
           }
@@ -624,7 +657,8 @@ export default function PracticeStudio({
               }
             }
             let matchedNote: (typeof prev.chords)[number]['notes'][number] | undefined;
-            const maxChordIdx = prev.mode === 'wait' ? prev.cursor : prev.chords.length - 1;
+            const maxChordIdx =
+              prev.mode === 'wait' ? Math.min(next.cursor, prev.chords.length - 1) : prev.chords.length - 1;
             for (let i = prev.cursor; i <= maxChordIdx; i += 1) {
               const chord = prev.chords[i];
               if (!chord) break;
@@ -638,6 +672,7 @@ export default function PracticeStudio({
               }
             }
             if (matchedNote && matchedNote.duration >= RIBBON_HOLD_MIN_BEATS) {
+              hadLongHoldRef.current = true;
               holdTrails.current.set(event.pitch, {
                 note: matchedNote,
                 source: event.source,
@@ -662,10 +697,6 @@ export default function PracticeStudio({
             });
             setScorePoints((pts) => pts + pointsForHit(judgement, mult));
             setLastJudgement((prevJ) => ({ text: judgement, token: (prevJ?.token ?? 0) + 1 }));
-            setPipHitEvent((prevH) => ({
-              color: getKeyStickerColor(event.pitch).bg,
-              token: (prevH?.token ?? 0) + 1,
-            }));
             const prevM = prev.chords[prev.cursor]?.measure ?? 1;
             const nextM = next.chords[next.cursor]?.measure ?? prevM;
             if (nextM > prevM && (nextM - 1) % 4 === 0 && next.stats.streak >= 4) {
@@ -707,6 +738,24 @@ export default function PracticeStudio({
           next.delete(event.pitch);
           return next;
         });
+        if (scoreRef.current) {
+          const prev = practiceStateRef.current;
+          const next = dispatchPractice({ type: 'noteOff', pitch: event.pitch });
+          if (next.cursor !== prev.cursor) {
+            hadMissOnChordRef.current = false;
+            const prevM = prev.chords[prev.cursor]?.measure ?? 1;
+            const nextM = next.chords[next.cursor]?.measure ?? prevM;
+            if (nextM > prevM && (nextM - 1) % 4 === 0 && next.stats.streak >= 4) {
+              setPhraseSweepToken((t) => t + 1);
+            }
+          }
+          if (next.beat !== prev.beat || next.cursor !== prev.cursor) {
+            schedulerRef.current?.setClampedBeat(next.beat);
+          }
+          if (next.finished && !prev.finished) {
+            schedulerRef.current?.pause();
+          }
+        }
         return;
       }
 
@@ -786,13 +835,32 @@ export default function PracticeStudio({
     setScorePoints(0);
     setLastJudgement(null);
     setMilestoneToast(null);
-    setPipHitEvent(null);
-    setPipMissToken(0);
     setPhraseSweepToken(0);
+    setCeremonyState(null);
     hadMissOnChordRef.current = false;
+    hadLongHoldRef.current = false;
     const next = dispatchPractice({ type: 'reset' });
     schedulerRef.current?.seekBeat(next.beat);
   }, [dispatchPractice, clearCelebrationTimers]);
+
+  const handleStampPassport = useCallback(() => {
+    if (!ceremonyState || ceremonyState.stampedCharmId) return;
+    const charmId = ceremonyState.recommendedCharmId;
+    void pianoEngine.unlockFromGesture();
+    CELEBRATION_ARPEGGIO.forEach((midi, idx) => {
+      const onTimer = window.setTimeout(() => {
+        pianoEngine.noteOn(midi, 82, undefined, 'playback');
+        const offTimer = window.setTimeout(() => {
+          pianoEngine.noteOff(midi, undefined, 'playback');
+        }, 220);
+        celebrationTimersRef.current.push(offTimer);
+      }, idx * 75);
+      celebrationTimersRef.current.push(onTimer);
+    });
+    const stamped = stampPassportCharm(loadPassportState(), charmId);
+    savePassportState(stamped);
+    setCeremonyState((prev) => (prev ? { ...prev, stampedCharmId: charmId } : prev));
+  }, [ceremonyState]);
 
   const handleModeChange = useCallback(
     (mode: PracticeMode) => {
@@ -812,6 +880,7 @@ export default function PracticeStudio({
     (beat: number) => {
       if (!scoreRef.current) return;
       clearCelebrationTimers();
+      setCeremonyState(null);
       dispatchPractice({ type: 'seek', beat });
       schedulerRef.current?.seekBeat(beat);
     },
@@ -962,24 +1031,6 @@ export default function PracticeStudio({
     return gardenFromGrades(score.events, practiceState.grades);
   }, [score, practiceState.finished, practiceState.grades]);
 
-  const companionState = useMemo(
-    () =>
-      deriveCompanionState({
-        streak: practiceState.stats.streak,
-        lastFeedbackStatus: practiceState.lastFeedback.status,
-        finished: practiceState.finished,
-        mode: practiceState.mode,
-        running: practiceState.running,
-      }),
-    [
-      practiceState.stats.streak,
-      practiceState.lastFeedback.status,
-      practiceState.finished,
-      practiceState.mode,
-      practiceState.running,
-    ],
-  );
-
   const seedWindow = useMemo(() => {
     const chords = practiceState.chords;
     if (chords.length === 0) return [];
@@ -1014,10 +1065,10 @@ export default function PracticeStudio({
     setScorePoints(0);
     setLastJudgement(null);
     setMilestoneToast(null);
-    setPipHitEvent(null);
-    setPipMissToken(0);
     setPhraseSweepToken(0);
+    setCeremonyState(null);
     hadMissOnChordRef.current = false;
+    hadLongHoldRef.current = false;
     const loop = { enabled: true, startMeasure: hardestMeasure, endMeasure: hardestMeasure };
     dispatchPractice({ type: 'setLoop', loop });
     const reset = dispatchPractice({ type: 'reset' });
@@ -1344,21 +1395,6 @@ export default function PracticeStudio({
                   disabled={micActive && !headphonesMode}
                   checked={audibleGuide}
                   onChange={(e) => setGuideSoundOn(e.target.checked)}
-                  className={`h-4 w-4 ${accentInput}`}
-                />
-              </div>
-
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-xs font-medium">Pip companion</div>
-                  <div className={`text-[11px] ${mutedText}`}>
-                    Songbird companion beside the stage
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={showCompanion}
-                  onChange={(e) => setShowCompanion(e.target.checked)}
                   className={`h-4 w-4 ${accentInput}`}
                 />
               </div>
@@ -1785,19 +1821,6 @@ export default function PracticeStudio({
                   )}
                 </span>
 
-                {showCompanion ? (
-                  <div className="lg:hidden shrink-0">
-                    <PipCompanion
-                      variant="compact"
-                      companion={companionState}
-                      streak={practiceState.stats.streak}
-                      hitEvent={pipHitEvent}
-                      missToken={pipMissToken}
-                      darkMode={darkMode}
-                    />
-                  </div>
-                ) : null}
-
                 <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden whitespace-nowrap">
                   <span className="truncate text-[14px] sm:text-[15px] font-semibold leading-none">
                     {kidPrompt.headline}
@@ -1893,8 +1916,7 @@ export default function PracticeStudio({
               {renderKeyboard(false)}
             </div>
           ) : (
-            <div className="relative flex flex-1 min-h-0 flex-row gap-2 overflow-hidden">
-              <div className="relative flex flex-1 min-w-0 min-h-0 flex-col gap-2 overflow-hidden">
+            <div className="relative flex flex-1 min-h-0 flex-col gap-2 overflow-hidden">
               {viewLayout === 'notation' ? (
                 <>
                   <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
@@ -1975,23 +1997,75 @@ export default function PracticeStudio({
                   }`}
                 >
                   <div className={`flex max-h-full w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-[20px] border p-5 ${cardSurface}`}>
-                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
                         <p className="text-[18px] font-semibold">You played {score.title}</p>
                         <p className={`mt-1 text-sm ${secondaryText}`}>{kidPrompt.headline}</p>
                       </div>
-                      {totalAttempts > 0 && practiceState.mode !== 'listen' ? (
-                        <span
-                          className={`inline-flex h-9 items-center gap-1.5 rounded-[12px] border px-3 font-mono text-sm font-semibold tabular-nums ${
-                            darkMode
-                              ? 'border-[#f06595]/40 bg-[#f06595]/15 text-[#f06595]'
-                              : 'border-[#d6336c]/30 bg-[#d6336c]/10 text-[#d6336c]'
-                          }`}
-                        >
-                          Rank {computeSongRank(accuracyPct)}
-                        </span>
-                      ) : null}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {ceremonyState ? (
+                          <div
+                            className={`inline-flex h-9 items-center rounded-[12px] border px-2.5 ${
+                              darkMode
+                                ? 'border-[#f3eaf0]/[0.08] bg-[#17131a]'
+                                : 'border-[#2a1d22]/[0.08] bg-[#fbf5f1]'
+                            }`}
+                          >
+                            <MelodyStars stars={ceremonyState.starsEarned} size={18} darkMode={darkMode} />
+                          </div>
+                        ) : null}
+                        {totalAttempts > 0 && practiceState.mode !== 'listen' ? (
+                          <span
+                            className={`inline-flex h-9 items-center gap-1.5 rounded-[12px] border px-3 font-mono text-sm font-semibold tabular-nums ${
+                              darkMode
+                                ? 'border-[#f06595]/40 bg-[#f06595]/15 text-[#f06595]'
+                                : 'border-[#d6336c]/30 bg-[#d6336c]/10 text-[#d6336c]'
+                            }`}
+                          >
+                            Rank {computeSongRank(accuracyPct)}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
+
+                    {ceremonyState ? (
+                      !ceremonyState.stampedCharmId ? (
+                        <button
+                          type="button"
+                          onClick={handleStampPassport}
+                          className={`inline-flex h-11 w-full items-center justify-center gap-2.5 rounded-[12px] px-4 text-sm font-semibold transition-colors duration-150 active:scale-[0.98] ${accentFill}`}
+                        >
+                          <PassportCharmIcon
+                            charmId={ceremonyState.recommendedCharmId}
+                            color="currentColor"
+                            size={20}
+                          />
+                          <span>Press to Stamp Recital Passport</span>
+                        </button>
+                      ) : (
+                        (() => {
+                          const stampedCharm = PASSPORT_CHARMS.find(
+                            (c) => c.id === ceremonyState.stampedCharmId,
+                          );
+                          return stampedCharm ? (
+                            <div
+                              className={`inline-flex items-center gap-2.5 rounded-[12px] border px-3.5 py-2.5 text-[13px] font-medium ${
+                                darkMode
+                                  ? 'border-[#4cc38a]/30 bg-[#4cc38a]/10 text-[#f3eaf0]'
+                                  : 'border-[#16a34a]/25 bg-[#ecfdf5] text-[#2a1d22]'
+                              }`}
+                            >
+                              <PassportCharmIcon
+                                charmId={stampedCharm.id}
+                                color={stampedCharm.color}
+                                size={20}
+                              />
+                              <span>Stamped {stampedCharm.name} into your passport</span>
+                            </div>
+                          ) : null;
+                        })()
+                      )
+                    ) : null}
 
                     {gardenFlowers.length > 0 ? (
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -2054,20 +2128,6 @@ export default function PracticeStudio({
                       ) : null}
                     </div>
                   </div>
-                </div>
-              ) : null}
-              </div>
-
-              {showCompanion ? (
-                <div className="hidden lg:flex w-[148px] xl:w-[160px] shrink-0 h-full min-h-0">
-                  <PipCompanion
-                    variant="alcove"
-                    companion={companionState}
-                    streak={practiceState.stats.streak}
-                    hitEvent={pipHitEvent}
-                    missToken={pipMissToken}
-                    darkMode={darkMode}
-                  />
                 </div>
               ) : null}
             </div>

@@ -153,3 +153,35 @@ test('computeBeamLine enforces minimum stem clearance and bounded slope', async 
     );
   }
 });
+
+test('computeResponsiveBeatPx fits at least 4 beats inside 375px and >= 8 beats inside 1024px', async () => {
+  if (!viteServer) await loadBeamingModule();
+  const { computeResponsiveBeatPx } = await viteServer.ssrLoadModule('/src/components/GrandStaff.tsx');
+
+  const stickyWidth = 70;
+  const mobileBeatPx = computeResponsiveBeatPx({
+    containerWidth: 375,
+    stickyWidth,
+    beatsPerMeasure: 4,
+    baseBeatPx: 92,
+    zoom: 1,
+  });
+  const mobileUsable = 375 - stickyWidth - 10;
+  assert.ok(
+    mobileBeatPx * 4 <= mobileUsable,
+    `expected 4 beats (${mobileBeatPx * 4}px) to fit in ${mobileUsable}px`,
+  );
+
+  const desktopBeatPx = computeResponsiveBeatPx({
+    containerWidth: 1024,
+    stickyWidth,
+    beatsPerMeasure: 4,
+    baseBeatPx: 92,
+    zoom: 1,
+  });
+  const desktopUsable = 1024 - stickyWidth - 10;
+  assert.ok(
+    desktopBeatPx * 8 <= desktopUsable,
+    `expected >= 8 beats (${desktopBeatPx * 8}px) to fit in ${desktopUsable}px`,
+  );
+});

@@ -93,9 +93,11 @@ test('createPracticeState initializes all stats to 0 and empty', async () => {
   assert.equal(state.beat, 0);
   assert.equal(state.cursor, 0);
   assert.equal(state.finished, false);
+  assert.equal(state.awaitingRelease, false);
+  assert.deepEqual(state.heldChordPitches, []);
 });
 
-test('wait mode clamps at chord onset, requires all chord notes, wraps on loop, and finishes at song end', async () => {
+test('wait mode clamps at chord onset, holds until release, supports legato overlap, wraps on loop, and finishes at song end', async () => {
   const { createPracticeState, reducePractice } = await loadEngineModule();
   const score = makeTestScore();
 
@@ -112,35 +114,77 @@ test('wait mode clamps at chord onset, requires all chord notes, wraps on loop, 
   assert.equal(state.cursor, 0);
   assert.equal(state.beat, 0);
   assert.equal(state.stats.hits, 1);
+  assert.equal(state.awaitingRelease, false);
+  assert.deepEqual(state.heldChordPitches, [60]);
 
-  // Playing the second note completes the chord and advances to chord 1 (onset 2).
+  // Playing the second note grades the chord and enters awaitingRelease before advancing.
   state = reducePractice(state, { type: 'noteOn', pitch: 64 }, score);
+  assert.equal(state.cursor, 0);
+  assert.equal(state.beat, 0);
+  assert.equal(state.stats.hits, 2);
+  assert.equal(state.awaitingRelease, true);
+  assert.deepEqual(state.heldChordPitches, [60, 64]);
+
+  // Hold renewal of already held pitch does not penalize wrongNotes.
+  state = reducePractice(state, { type: 'noteOn', pitch: 60 }, score);
+  assert.equal(state.stats.wrongNotes, 0);
+  assert.equal(state.awaitingRelease, true);
+
+  // Releasing only one note keeps awaitingRelease active; releasing the second advances to chord 1.
+  state = reducePractice(state, { type: 'noteOff', pitch: 60 }, score);
+  assert.equal(state.cursor, 0);
+  assert.equal(state.awaitingRelease, true);
+  state = reducePractice(state, { type: 'noteOff', pitch: 64 }, score);
   assert.equal(state.cursor, 1);
   assert.equal(state.beat, 2);
-  assert.equal(state.stats.hits, 2);
+  assert.equal(state.awaitingRelease, false);
+  assert.deepEqual(state.heldChordPitches, []);
 
-  // Enable loop over measure 1 (beats 0..4) and complete chord 1 -> wraps to beat 0.
+  // Enable loop over measure 1 (beats 0..4) and complete + release chord 1 -> wraps to beat 0.
   state = reducePractice(
     state,
     { type: 'setLoop', loop: { enabled: true, startMeasure: 1, endMeasure: 1 } },
     score,
   );
   state = reducePractice(state, { type: 'noteOn', pitch: 67 }, score);
+  assert.equal(state.awaitingRelease, true);
+  state = reducePractice(state, { type: 'noteOff', pitch: 67 }, score);
   assert.equal(state.beat, 0);
   assert.equal(state.cursor, 0);
   assert.equal(state.finished, false);
+  assert.equal(state.awaitingRelease, false);
   assert.deepEqual(state.grades, {});
 
-  // Disable loop and play through all remaining chords to song end.
+  // Disable loop and play through all remaining chords (mixing release and legato overlap) to song end.
   state = reducePractice(state, { type: 'setLoop', loop: { enabled: false } }, score);
   state = reducePractice(state, { type: 'noteOn', pitch: 60 }, score);
   state = reducePractice(state, { type: 'noteOn', pitch: 64 }, score);
+  state = reducePractice(state, { type: 'noteOff', pitch: 60 }, score);
+  // Legato overlap: press chord 1 (G4 = 67) while 64 is still held.
   state = reducePractice(state, { type: 'noteOn', pitch: 67 }, score);
+  assert.equal(state.cursor, 1);
+  assert.equal(state.beat, 2);
+  assert.equal(state.awaitingRelease, true);
+  assert.deepEqual(state.heldChordPitches, [67]);
+  // Releasing old pitch 64 does not disturb current chord hold.
+  state = reducePractice(state, { type: 'noteOff', pitch: 64 }, score);
+  assert.equal(state.cursor, 1);
+  assert.equal(state.awaitingRelease, true);
+  // Releasing 67 advances to chord 2 (C5 = 72).
+  state = reducePractice(state, { type: 'noteOff', pitch: 67 }, score);
+  assert.equal(state.cursor, 2);
+  assert.equal(state.beat, 4);
+
+  // Legato overlap into final chord (E5 = 76), then noteOff finishes the song.
   state = reducePractice(state, { type: 'noteOn', pitch: 72 }, score);
-  assert.equal(state.finished, false);
   state = reducePractice(state, { type: 'noteOn', pitch: 76 }, score);
+  assert.equal(state.cursor, 3);
+  assert.equal(state.finished, false);
+  assert.equal(state.awaitingRelease, true);
+  state = reducePractice(state, { type: 'noteOff', pitch: 76 }, score);
   assert.equal(state.finished, true);
   assert.equal(state.running, false);
+  assert.equal(state.awaitingRelease, false);
 });
 
 test('tempo mode grades hits within window, marks late misses once, and never mass-misses before seek or loopStart', async () => {
@@ -214,7 +258,7 @@ test('listen mode ignores noteOn without adding misses or resetting streak', asy
   assert.equal(afterWrongPitch.stats.streak, 1);
 });
 
-test('long notes in wait mode advance immediately on noteOn without a hold gate', async () => {
+test('long notes in wait mode hold until noteOff or legato overlap before advancing', async () => {
   const { createPracticeState, reducePractice } = await loadEngineModule();
   const score = {
     ...makeTestScore(),
@@ -226,11 +270,20 @@ test('long notes in wait mode advance immediately on noteOn without a hold gate'
   };
   let state = createPracticeState(score, { mode: 'wait' });
   state = reducePractice(state, { type: 'noteOn', pitch: 60 }, score);
-  assert.equal(state.cursor, 1);
-  assert.equal(state.beat, 2);
+  assert.equal(state.cursor, 0);
+  assert.equal(state.awaitingRelease, true);
   assert.equal(state.finished, false);
 
+  state = reducePractice(state, { type: 'noteOff', pitch: 60 }, score);
+  assert.equal(state.cursor, 1);
+  assert.equal(state.beat, 2);
+  assert.equal(state.awaitingRelease, false);
+
   state = reducePractice(state, { type: 'noteOn', pitch: 64 }, score);
+  assert.equal(state.finished, false);
+  assert.equal(state.awaitingRelease, true);
+
+  state = reducePractice(state, { type: 'noteOff', pitch: 64 }, score);
   assert.equal(state.finished, true);
   assert.equal(state.running, false);
   assert.equal(state.stats.hits, 2);

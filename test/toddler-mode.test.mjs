@@ -119,6 +119,7 @@ test('deriveKidPrompt covers all mascot moods, avoids exclamation marks and hars
   assertCalmPrompt(idlePrompt);
 
   state = reducePractice(state, { type: 'noteOn', pitch: 60 }, DEFAULT_TODDLER_SCORE);
+  state = reducePractice(state, { type: 'noteOff', pitch: 60 }, DEFAULT_TODDLER_SCORE);
   const cheerPrompt = deriveKidPrompt(state, getExpectedNotes(state));
   assert.equal(cheerPrompt.mood, 'cheering');
   assert.equal(cheerPrompt.headline, 'Next, the red key');
@@ -147,6 +148,7 @@ test('deriveKidPrompt covers all mascot moods, avoids exclamation marks and hars
   let finishState = createPracticeState(DEFAULT_TODDLER_SCORE, { mode: 'wait' });
   for (const ev of DEFAULT_TODDLER_SCORE.events) {
     finishState = reducePractice(finishState, { type: 'noteOn', pitch: ev.pitch }, DEFAULT_TODDLER_SCORE);
+    finishState = reducePractice(finishState, { type: 'noteOff', pitch: ev.pitch }, DEFAULT_TODDLER_SCORE);
   }
   const celebratingPrompt = deriveKidPrompt(finishState, getExpectedNotes(finishState));
   assert.equal(celebratingPrompt.mood, 'celebrating');
